@@ -195,13 +195,14 @@ export type ModelFilter =
   | { readonly kind: "provider"; readonly providerID: string }
 
 export function modelFilterValue(filter: ModelFilter): string {
-  if (filter.kind === "all") return ""
+  // 宿主 Select 把空字符串当成“未选中”，收起时不显示标签，所以“全部”用显式哨兵。
+  if (filter.kind === "all") return "__all__"
   if (filter.kind === "favorites") return "__favorites__"
   return filter.providerID
 }
 
 export function modelFilterFromValue(value: string): ModelFilter {
-  if (value === "") return { kind: "all" }
+  if (value === "" || value === "__all__") return { kind: "all" }
   if (value === "__favorites__") return { kind: "favorites" }
   return { kind: "provider", providerID: value }
 }

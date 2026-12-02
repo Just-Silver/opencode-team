@@ -27,6 +27,7 @@ import {
   type LeaveRequest,
   type LeaveTarget,
   type ModelDraft,
+  type ModelFilter,
 } from "./draft.ts"
 import { TeamModelEditor } from "./model-picker.tsx"
 import {
@@ -59,7 +60,7 @@ export interface TeamDashboardProps {
   /** 返回服务端回执；“保存并离开”只在该回执确认成功后才切换目标。 */
   readonly onSave: (agent: DashboardAgent, model: string | null) => Promise<ModelSelectionResult>
   readonly onDefaultAgent: (enabled: boolean) => void
-  readonly onToggleFavorite: (ref: string) => void
+  readonly onToggleFavorite: (ref: string, favorite: boolean) => Promise<boolean>
 }
 
 export { teamStyles } from "./styles.ts"
@@ -77,6 +78,9 @@ export function TeamDashboard(props: TeamDashboardProps) {
   const [saving, setSaving] = createSignal(false)
   const [leave, setLeave] = createSignal<LeaveRequest>()
   const [leaveError, setLeaveError] = createSignal("")
+  const [favoritesSnapshot, setFavoritesSnapshot] = createSignal<readonly string[]>(props.favorites)
+  const [editorQuery, setEditorQuery] = createSignal("")
+  const [editorFilter, setEditorFilter] = createSignal<ModelFilter>({ kind: "all" })
   const [short, setShort] = createSignal(false)
   let detailRef: HTMLElement | undefined
   let rootRef: HTMLElement | undefined
@@ -254,6 +258,10 @@ export function TeamDashboard(props: TeamDashboardProps) {
     const next = draftForAgent(agent)
     setDraft(next)
     setBaselineRef(draftModelRef(next))
+    // 收藏快照只在打开编辑器时取一次，浏览期间的收藏不改变当前列表顺序。
+    setFavoritesSnapshot(props.favorites)
+    setEditorQuery("")
+    setEditorFilter({ kind: "all" })
     setConfigAgentID(agent.id)
     setSelectedID(agent.id)
   }
@@ -563,6 +571,12 @@ export function TeamDashboard(props: TeamDashboardProps) {
                                 models={data().models}
                                 providers={data().providers}
                                 favorites={props.favorites}
+                                favoritesSnapshot={favoritesSnapshot()}
+                                query={editorQuery()}
+                                filter={editorFilter()}
+                                onQuery={setEditorQuery}
+                                onFilter={setEditorFilter}
+                                onRefreshFavorites={() => setFavoritesSnapshot(props.favorites)}
                                 {...(data().modelError === undefined
                                   ? {}
                                   : { modelError: data().modelError! })}

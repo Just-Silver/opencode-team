@@ -14,6 +14,26 @@
   Desktop 架构见 [Desktop GUI](docs/team-gui.md)；
   策略、存储、Agent 注册与迁移边界见[策略契约](docs/team-policy.md)与[团队 Agent](docs/team-agents.md)。
 
+## 开发前准备
+
+改本仓库源码前先运行：
+
+```bash
+npm run dev:prepare
+```
+
+它依次做四件事：定位全局配置（`OPENCODE_CONFIG` 优先，否则 `~/.config/opencode/opencode.json(c)`）、
+检查冲突（旧包、npm 项与本地目录并存、路径指向仓库根）、把 npm 项改写为本地目录并在写入前
+备份为 `.bak`、按需重建 Desktop GUI 产物。已就绪时不做任何写入，可重复执行。
+
+- `--check` 只报告不写盘；`--no-build` 跳过构建；`--verify` 追加类型检查与单测；`--json` 输出机器可读结果。
+- 冲突以非 0 退出并列出原因，脚本不会自行删除任何插件项；重复或畸形的 `plugins` 同样报冲突，
+  不会生成第二个同名键。
+- 改写前把原文件备份为同目录的 `<配置文件>.bak`（配置原本不存在时不生成）；无改动时不写盘，
+  也不会覆盖备份。回滚时用该文件覆盖回去。
+- 先构建成功才写配置，构建失败不会留下已切换的配置。
+- 改完必须完全退出并重启客户端；TUI 入口只在启动时加载。
+
 ## 提交规范
 
 - 提交信息用**简体中文**，首行是一句可读的结论，如 `feat: 禁止 QA/Reviewer 继续派生子代理`。
@@ -41,7 +61,8 @@
 
 ## 本地调试
 
-宿主只加载当前配置指向的那一份插件，改了本仓库源码不代表宿主会看到：
+宿主只加载当前配置指向的那一份插件。运行 `npm run dev:prepare` 会自动完成下面的配置切换；
+需要手动操作时按本节执行。改了本仓库源码不代表宿主会看到：
 
 - 全局配置是 `~/.config/opencode/opencode.json`（Windows 为
   `C:\Users\<用户>\.config\opencode\opencode.json`）的 `plugins` 数组。

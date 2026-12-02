@@ -159,8 +159,10 @@ test("搜索与 Provider 筛选只改可见列表，不覆盖候选与 Variant",
     modelFilterFromValue("provider-a"),
   )
   assert.deepEqual(providerOnly.map((group) => group.providerID), ["provider-a"])
-  assert.equal(modelFilterValue({ kind: "all" }), "")
   assert.equal(modelFilterValue({ kind: "favorites" }), "__favorites__")
+  assert.notEqual(modelFilterValue({ kind: "all" }), "")
+  assert.deepEqual(modelFilterFromValue(modelFilterValue({ kind: "all" })), { kind: "all" })
+  assert.deepEqual(modelFilterFromValue(modelFilterValue({ kind: "favorites" })), { kind: "favorites" })
 })
 
 test("Provider 筛选选项来自真实目录，使用 Provider 名称而不是硬编码列表", () => {

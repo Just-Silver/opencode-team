@@ -944,6 +944,13 @@ export const teamStyles = String.raw`
   flex-wrap: wrap;
 }
 
+/* 刷新按钮固定窄宽，窄容器换行时也不挤压搜索框。 */
+.team-editor__refresh {
+  flex: none;
+  min-width: calc(var(--spacing) * 8);
+  padding-inline: calc(var(--spacing) * 1);
+}
+
 .team-editor__filter > .team-searchbox {
   flex: 1 1 200px;
 }

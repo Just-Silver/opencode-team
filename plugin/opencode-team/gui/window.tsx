@@ -59,7 +59,7 @@ export function DesktopTeam(props: DesktopTeamProps) {
         favorites={[]}
         onSave={async () => ({ saved: false, tone: "info", message: "" })}
         onDefaultAgent={() => {}}
-        onToggleFavorite={() => {}}
+        onToggleFavorite={async () => false}
       />
     }>
       {(current) => (
@@ -139,13 +139,17 @@ function ConnectedTeam(props: ConnectedTeamProps) {
     setChange(undefined)
     setVersion((value) => value + 1)
   }
-  async function mutate(run: () => Promise<ModelSelectionResult>): Promise<ModelSelectionResult> {
+  async function mutate(
+    run: () => Promise<ModelSelectionResult>,
+    options?: { readonly quiet?: boolean },
+  ): Promise<ModelSelectionResult> {
+    const quiet = options?.quiet === true
     const base = request.latest
     const value = data()
     if (!value || !base || busy() || signal.aborted || !props.current()) {
       return { saved: false, tone: "info", message: "当前无法提交，请稍后重试。" }
     }
-    setBusy(true)
+    if (!quiet) setBusy(true)
     setFeedback(undefined)
     try {
       const result = await run()
@@ -162,8 +166,10 @@ function ConnectedTeam(props: ConnectedTeamProps) {
             favorites: result.favorites ?? value.favorites,
           },
         })
+        if (!quiet) setFeedback({ tone: result.tone, message: result.message })
+      } else {
+        setFeedback({ tone: result.tone, message: result.message })
       }
-      setFeedback({ tone: result.tone, message: result.message })
       return result
     } catch (error) {
       const message = `保存失败：${errorMessage(error)}`
@@ -172,7 +178,7 @@ function ConnectedTeam(props: ConnectedTeamProps) {
       }
       return { saved: false, tone: "error", message }
     } finally {
-      if (!signal.aborted) setBusy(false)
+      if (!signal.aborted && !quiet) setBusy(false)
     }
   }
 
@@ -204,8 +210,9 @@ function ConnectedTeam(props: ConnectedTeamProps) {
       onDefaultAgent={(enabled) => {
         if (dashboard()?.defaultAgentAvailable) void mutate(() => api.setDefault(enabled))
       }}
-      onToggleFavorite={(ref) => {
-        void mutate(() => api.favorite(ref, !favorites().includes(ref)))
+      onToggleFavorite={async (ref, favorite) => {
+        const result = await mutate(() => api.favorite(ref, favorite), { quiet: true })
+        return result.saved
       }}
     />
   )

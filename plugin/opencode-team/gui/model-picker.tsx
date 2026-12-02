@@ -1,7 +1,7 @@
 /** @jsxImportSource solid-js */
 import type { ModelInfo, ProviderInfo } from "@opencode/client"
 import { usePlugin } from "@opencode/plugin/gui"
-import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, Show } from "solid-js"
 
 import {
   formatContextWindow,
@@ -33,6 +33,12 @@ export interface TeamModelEditorProps {
   readonly models: readonly ModelInfo[]
   readonly providers: readonly ProviderInfo[]
   readonly favorites: readonly string[]
+  readonly favoritesSnapshot: readonly string[]
+  readonly query: string
+  readonly filter: ModelFilter
+  readonly onQuery: (value: string) => void
+  readonly onFilter: (filter: ModelFilter) => void
+  readonly onRefreshFavorites: () => void
   readonly modelError?: string
   readonly loading: boolean
   readonly busy: boolean
@@ -48,13 +54,46 @@ export interface TeamModelEditorProps {
   readonly onRequestClear: () => void
   readonly onCancelClear: () => void
   readonly onConfirmClear: () => void
-  readonly onToggleFavorite: (ref: string) => void
+  readonly onToggleFavorite: (ref: string, favorite: boolean) => Promise<boolean>
 }
 
 export function TeamModelEditor(props: TeamModelEditorProps) {
   const ui = usePlugin().ui
-  const [query, setQuery] = createSignal("")
-  const [filter, setFilter] = createSignal<ModelFilter>({ kind: "all" })
+  // 搜索与筛选由面板层持有，编辑器重建不会清空正在看的列表。
+  const query = () => props.query
+  const filter = () => props.filter
+  // 收藏是浏览中的标记，不能让正在看的列表重排：除“收藏”筛选外都用进入视图时的收藏快照。
+  const [optimistic, setOptimistic] = createSignal<ReadonlyMap<string, boolean>>(new Map())
+  const [favoriteNotice, setFavoriteNotice] = createSignal("")
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined
+  const showFavoriteNotice = (text: string): void => {
+    setFavoriteNotice(text)
+    if (noticeTimer !== undefined) clearTimeout(noticeTimer)
+    noticeTimer = setTimeout(() => setFavoriteNotice(""), 4000)
+  }
+  onCleanup(() => {
+    if (noticeTimer !== undefined) clearTimeout(noticeTimer)
+  })
+  const isFavorite = (ref: string) => optimistic().get(ref) ?? props.favorites.includes(ref)
+  const favoritesChanged = createMemo(() => {
+    const live = new Set(props.favorites)
+    const snapshot = new Set(props.favoritesSnapshot)
+    if (live.size !== snapshot.size) return true
+    for (const ref of live) if (!snapshot.has(ref)) return true
+    return false
+  })
+  const groupedFavorites = () => {
+    // 只有“收藏”筛选需要即时反映收藏变化；其余状态（含无搜索）都用打开编辑器时的快照。
+    if (filter().kind !== "favorites") return props.favoritesSnapshot
+    const map = optimistic()
+    if (map.size === 0) return props.favorites
+    const next = new Set(props.favorites)
+    for (const [ref, value] of map) {
+      if (value) next.add(ref)
+      else next.delete(ref)
+    }
+    return [...next]
+  }
   let listRef: HTMLElement | undefined
   let pendingScroll: number | undefined
 
@@ -79,25 +118,77 @@ export function TeamModelEditor(props: TeamModelEditorProps) {
   )
 
   const groups = createMemo(() =>
-    modelGroups(props.models, props.providers, query(), props.favorites, current().base),
+    modelGroups(props.models, props.providers, query(), groupedFavorites(), current().base),
   )
   const visibleGroups = createMemo(() => filterModelGroups(groups(), filter()))
+  // 收藏组只渲染仍然收藏的行：取消收藏后该行立即消失，其余行与顺序保持不变。
+  const renderGroups = createMemo(() => {
+    const groups = visibleGroups()
+      .map((group) =>
+        group.favoriteGroup === true
+          ? { ...group, models: group.models.filter((model) => isFavorite(modelRefOf(model))) }
+          : group,
+      )
+      .filter((group) => group.models.length > 0)
+
+    // 快照里收藏、但已经取消的模型回到原 Provider 组，避免它在列表里凭空消失。
+    const restored = new Map<string, ModelInfo[]>()
+    for (const group of visibleGroups()) {
+      if (group.favoriteGroup !== true) continue
+      for (const model of group.models) {
+        if (isFavorite(modelRefOf(model))) continue
+        const list = restored.get(model.providerID) ?? []
+        list.push(model)
+        restored.set(model.providerID, list)
+      }
+    }
+    for (const [providerID, models] of restored) {
+      const index = groups.findIndex((group) => group.providerID === providerID)
+      if (index >= 0) {
+        groups[index] = { ...groups[index], models: [...groups[index].models, ...models] }
+      } else {
+        groups.push({
+          providerID,
+          providerName: providerLabel(props.providers, providerID),
+          models,
+        })
+      }
+    }
+    return groups
+  })
   const visibleCount = createMemo(() =>
-    visibleGroups().reduce((total, group) => total + group.models.length, 0),
+    renderGroups().reduce((total, group) => total + group.models.length, 0),
   )
   const filters = createMemo(() => [
-    { value: "", label: "全部" },
+    { value: modelFilterValue({ kind: "all" }), label: "全部" },
     { value: "__favorites__", label: "收藏" },
     ...providerFilterOptions(props.models, props.providers),
   ])
 
-  // 换 Agent 时清空搜索与筛选；服务端基线变化由上层重置草稿，这里不碰草稿。
+  // 换 Agent 时丢弃未确认的乐观覆盖；搜索与筛选由面板层在打开时重置。
   createEffect(
     on(
       () => props.agent.id,
-      () => {
-        setQuery("")
-        setFilter({ kind: "all" })
+      () => setOptimistic(new Map()),
+      { defer: true },
+    ),
+  )
+
+  // 切换筛选时丢弃未确认的乐观覆盖；收藏快照不随筛选刷新。
+  createEffect(
+    on(
+      () => modelFilterValue(filter()),
+      () => setOptimistic(new Map()),
+      { defer: true },
+    ),
+  )
+
+  // 清空搜索等于回到完整列表：此时才刷新收藏分组，打字过程中不重排。
+  createEffect(
+    on(
+      () => query().trim() === "",
+      (empty, previous) => {
+        if (empty && previous === false) props.onRefreshFavorites()
       },
       { defer: true },
     ),
@@ -106,6 +197,19 @@ export function TeamModelEditor(props: TeamModelEditorProps) {
   createEffect(
     on(
       () => props.favorites,
+      () => {
+        if (pendingScroll !== undefined && listRef !== undefined) {
+          listRef.scrollTop = pendingScroll
+        }
+        pendingScroll = undefined
+      },
+      { defer: true },
+    ),
+  )
+
+  createEffect(
+    on(
+      () => props.favoritesSnapshot,
       () => {
         if (pendingScroll !== undefined && listRef !== undefined) {
           listRef.scrollTop = pendingScroll
@@ -148,10 +252,18 @@ export function TeamModelEditor(props: TeamModelEditorProps) {
     return props.draft.baseRef === "" ? "—" : `${props.draft.baseRef}（目录不可用）`
   }
 
-  function toggleFavorite(ref: string): void {
+  async function toggleFavorite(ref: string): Promise<void> {
     if (props.busy || props.confirmingClear) return
+    const next = !isFavorite(ref)
     pendingScroll = listRef?.scrollTop
-    props.onToggleFavorite(ref)
+    setOptimistic((map) => new Map(map).set(ref, next))
+    const saved = await props.onToggleFavorite(ref, next)
+    setOptimistic((map) => {
+      const copy = new Map(map)
+      copy.delete(ref)
+      return copy
+    })
+    if (saved) showFavoriteNotice(next ? "已加入收藏；切到「收藏」筛选可查看。" : "已取消收藏。")
   }
 
   const disabled = () => props.busy || props.confirmingClear
@@ -367,21 +479,45 @@ export function TeamModelEditor(props: TeamModelEditorProps) {
           placeholder="模型 / Provider / ID…"
           disabled={disabled()}
           autofocus
-          onInput={setQuery}
+          onInput={props.onQuery}
         />
         <ui.Select
           class="team-editor__provider"
           label="Provider"
           value={modelFilterValue(filter())}
           options={filters()}
-          onChange={(value) => setFilter(modelFilterFromValue(value))}
+          onChange={(value) => {
+            // 宿主可能在父组件刷新时重放同值；同值不重置快照，避免收藏后列表被“刷新”。
+            if (value === modelFilterValue(filter())) return
+            props.onFilter(modelFilterFromValue(value))
+          }}
           disabled={disabled()}
         />
+        <ui.Button
+          size="small"
+          variant="ghost"
+          class="team-editor__refresh"
+          onClick={() => {
+            pendingScroll = listRef?.scrollTop
+            props.onRefreshFavorites()
+            showFavoriteNotice("收藏分组已刷新。")
+          }}
+          disabled={disabled()}
+        >
+          <span
+            classList={{ "team-tone--accent": favoritesChanged() }}
+            title={favoritesChanged() ? "有新收藏，刷新分组" : "刷新收藏分组"}
+            aria-hidden="true"
+          >
+            ↻
+          </span>
+          <span class="team-sr-only">刷新收藏分组</span>
+        </ui.Button>
       </div>
 
       <section class="team-models" aria-label="模型列表" ref={(el) => (listRef = el)}>
         <Show
-          when={visibleGroups().length > 0}
+          when={renderGroups().length > 0}
           fallback={
             <p class="team-empty" role="status">
               {query().trim() === ""
@@ -392,7 +528,7 @@ export function TeamModelEditor(props: TeamModelEditorProps) {
             </p>
           }
         >
-          <For each={visibleGroups()}>
+          <For each={renderGroups()}>
             {(group) => (
               <section
                 class="team-group"
@@ -412,7 +548,7 @@ export function TeamModelEditor(props: TeamModelEditorProps) {
                       const ref = modelRefOf(model)
                       const isCurrent = () => ref === current().base
                       const chosen = () => ref === props.draft.baseRef
-                      const favorite = () => props.favorites.includes(ref)
+                      const favorite = () => isFavorite(ref)
                       return (
                         <li>
                           <div class={`team-model-row${chosen() ? " team-model-row--chosen" : ""}`}>
@@ -465,7 +601,14 @@ export function TeamModelEditor(props: TeamModelEditorProps) {
       <div class="team-editor__status" role="status">
         <Show
           when={props.loading}
-          fallback={`${visibleCount()} / ${props.models.length} 个模型`}
+          fallback={
+            <>
+              <span>{visibleCount()} / {props.models.length} 个模型</span>
+              <Show when={favoriteNotice()}>
+                <span class="team-tone--success">{favoriteNotice()}</span>
+              </Show>
+            </>
+          }
         >
           <ui.Loader size="small" /> 正在刷新…
         </Show>
