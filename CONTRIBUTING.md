@@ -34,6 +34,19 @@ npm run dev:prepare
 - 先构建成功才写配置，构建失败不会留下已切换的配置。
 - 改完必须完全退出并重启客户端；TUI 入口只在启动时加载。
 
+## 开发后收尾
+
+开发结束、准备切回 npm 版本时运行：
+
+```bash
+npm run dev:cleanup
+```
+
+它把全局配置里本仓库的 `{ "package": ... }` 换回 `"@justsilver/opencode-team"`（改写前备份为 `.bak`），
+并删除 `~/.cache/opencode/npm/@justsilver/opencode-team@*` 插件缓存，避免宿主继续加载旧副本。
+已指向 npm 时不做写入，可重复执行；`--check` 只报告，`--json` 输出机器可读结果。
+完成后必须完全退出并重启客户端。
+
 ## 提交规范
 
 - 提交信息用**简体中文**，首行是一句可读的结论，如 `feat: 禁止 QA/Reviewer 继续派生子代理`。
