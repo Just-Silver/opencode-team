@@ -25,8 +25,6 @@ import {
   modelConfigLayoutFor,
   modelGroups,
   nextRegion,
-  normalizeFavorites,
-  toggleFavorite,
   promptInfo,
   resolveModel,
   roleLabel,
@@ -237,6 +235,10 @@ async function harness(input: HarnessInput) {
           calls.setLocations.push(options?.location)
           return handlers.setDefaultAgent(value)
         },
+        setModelFavorite: async (value: unknown, options?: { location?: unknown }) => {
+          calls.setLocations.push(options?.location)
+          return handlers.setModelFavorite(value)
+        },
       }),
     },
     data: {
@@ -443,6 +445,22 @@ test("Desktop 默认主代理开关写入同一策略，不改变已有模型覆
   assert.equal(tui.kind === "ready" && tui.data.defaultAgent, true)
   assert.deepEqual(tui.kind === "ready" && tui.data.overrides, { qa: "provider-a/alpha" })
   assert.equal((await desktop.setDefault(false)).defaultAgent, false)
+})
+
+test("Desktop 收藏写入同一策略，TUI 打开面板即可读到", async () => {
+  const { ctx, desktopClient } = await harness({ policy: { qa: "provider-a/alpha" } })
+  const desktop = desktopTeam(desktopClient, CURRENT_LOCATION)
+  const saved = await desktop.favorite("provider-a/alpha", true)
+  assert.equal(saved.saved, true, JSON.stringify(saved))
+  assert.deepEqual(saved.favorites, ["provider-a/alpha"])
+  const tui = await loadTeamDashboard(ctx, CURRENT_LOCATION)
+  assert.deepEqual(tui.kind === "ready" && tui.data.favorites, ["provider-a/alpha"])
+  assert.deepEqual(tui.kind === "ready" && tui.data.overrides, { qa: "provider-a/alpha" })
+
+  const cleared = await desktop.favorite("provider-a/alpha", false)
+  assert.deepEqual(cleared.favorites, [])
+  const reloaded = await loadTeamDashboard(ctx, CURRENT_LOCATION)
+  assert.deepEqual(reloaded.kind === "ready" && reloaded.data.favorites, [])
 })
 
 test("面板按团队范围分组：保留 Orchestrator 与所有可见子代理，排除其他主代理和隐藏 Agent", () => {
@@ -766,6 +784,7 @@ test("保存无变体模型后写入完整引用", async () => {
     version: 1,
     agents: { qa: "provider-b/beta" },
     defaultAgent: false,
+    favorites: [],
   })
   assert.equal(h.calls.toast.length, 0)
   assert.ok(h.calls.setLocations.every((location) => location === CURRENT_LOCATION))
@@ -778,6 +797,7 @@ test("保存指定变体时写入 #variant，默认变体只写基础引用", as
     version: 1,
     agents: { reviewer: "provider-a/alpha#low" },
     defaultAgent: false,
+    favorites: [],
   })
 
   const base = await harness({})
@@ -786,6 +806,7 @@ test("保存指定变体时写入 #variant，默认变体只写基础引用", as
     version: 1,
     agents: { qa: "provider-a/alpha" },
     defaultAgent: false,
+    favorites: [],
   })
 })
 
@@ -805,6 +826,7 @@ test("清除团队覆盖后回到 Agent 配置", async () => {
     version: 1,
     agents: {},
     defaultAgent: false,
+    favorites: [],
   })
 })
 
@@ -842,6 +864,7 @@ test("主代理与失效 Agent 拒绝写入新模型，但仍允许清除旧覆�
     version: 1,
     agents: {},
     defaultAgent: false,
+    favorites: [],
   })
 })
 
@@ -923,17 +946,6 @@ test("收藏引用不在当前目录时不出组、不报错", () => {
   ])
 })
 
-test("收藏切换只增删基础引用，存储值规范化丢弃非法项", () => {
-  assert.deepEqual(toggleFavorite([], "provider-a/alpha"), ["provider-a/alpha"])
-  assert.deepEqual(toggleFavorite(["provider-a/alpha"], "provider-a/alpha"), [])
-  assert.deepEqual(
-    normalizeFavorites({ models: ["provider-a/alpha#high", "provider-a/alpha", "bad", 3] }),
-    ["provider-a/alpha"],
-  )
-  assert.deepEqual(normalizeFavorites(undefined), [])
-  assert.deepEqual(normalizeFavorites({ models: "x" }), [])
-})
-
 test("Variant 来自模型实际能力，引用按是否选择 Variant 生成", () => {
   assert.deepEqual(variantsFor(ALPHA), ["high", "low"])
   assert.deepEqual(variantsFor(BETA), [])
@@ -975,6 +987,7 @@ test("恢复模型覆盖而不经过选择框", async () => {
     version: 1,
     agents: {},
     defaultAgent: false,
+    favorites: [],
   })
   assert.deepEqual(h.calls.setLocations, [CURRENT_LOCATION])
   assert.equal(h.calls.toast.length, 0)
@@ -1051,6 +1064,7 @@ test("默认代理设置通过 RPC 保存并返回新状态", async () => {
     version: 1,
     agents: {},
     defaultAgent: true,
+    favorites: [],
   })
 })
 

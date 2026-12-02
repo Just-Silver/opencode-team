@@ -12,6 +12,7 @@ export interface ModelSelectionResult {
   readonly message: string
   readonly models?: Readonly<Record<string, string>>
   readonly defaultAgent?: boolean
+  readonly favorites?: readonly string[]
 }
 
 export function errorMessage(error: unknown): string {
@@ -65,6 +66,12 @@ function modelsFrom(result: TeamPolicySummary): Readonly<Record<string, string>>
   return models
 }
 
+function favoritesFrom(result: TeamPolicySummary): readonly string[] {
+  const favorites = result.favorites
+  if (!Array.isArray(favorites) || favorites.some((favorite) => typeof favorite !== "string")) invalidReply()
+  return favorites
+}
+
 export function teamPolicy(
   client: () => Pick<OpenCodeClient, "rpc">,
   location: TeamLocation,
@@ -74,7 +81,11 @@ export function teamPolicy(
   const rpc = () => client().rpc(teamRpc)
   return {
     async load(): Promise<
-      | { readonly summary: TeamPolicySummary; readonly models: Readonly<Record<string, string>> }
+      | {
+        readonly summary: TeamPolicySummary
+        readonly models: Readonly<Record<string, string>>
+        readonly favorites: readonly string[]
+      }
       | { readonly problem: string }
     > {
       try {
@@ -84,7 +95,7 @@ export function teamPolicy(
         }
         if (!result.ok) return { problem: `无法读取团队模型设置：${summarize(result)}` }
         if (result.conflict !== undefined) return { problem: conflictMessage(result) }
-        return { summary: result, models: modelsFrom(result) }
+        return { summary: result, models: modelsFrom(result), favorites: favoritesFrom(result) }
       } catch (error) {
         return { problem: `无法读取团队模型设置：${rpcError(error)}` }
       }
@@ -119,6 +130,29 @@ export function teamPolicy(
         }
       } catch (error) {
         return { saved: false, tone: "error", message: `保存 Agent 模型失败：${rpcError(error)}` }
+      }
+    },
+
+    async setFavorite(model: string, favorite: boolean): Promise<ModelSelectionResult> {
+      const parsed = parseModelRef(model)
+      if (parsed === undefined) {
+        return { saved: false, tone: "error", message: `无法收藏非法模型引用：${model}` }
+      }
+      const base = formatModelRef({ providerID: parsed.providerID, id: parsed.id })
+      try {
+        const result = policyReply(await rpc().setModelFavorite({ model: base, favorite }, options))
+        if (result.conflict !== undefined) throw new Error(conflictMessage(result))
+        if (!result.ok || !result.supported) throw new Error(summarize(result))
+        const favorites = favoritesFrom(result)
+        if (favorites.includes(base) !== favorite) invalidReply()
+        return {
+          saved: true,
+          tone: "success",
+          message: favorite ? `已收藏 ${base}` : `已取消收藏 ${base}`,
+          favorites,
+        }
+      } catch (error) {
+        return { saved: false, tone: "error", message: `保存模型收藏失败：${rpcError(error)}` }
       }
     },
 

@@ -13,6 +13,7 @@ export interface TeamDashboardData {
   readonly agentsSupported: boolean
   readonly agentsError?: string
   readonly defaultAgent: boolean
+  readonly favorites: readonly string[]
 }
 
 export type LoadTeamDashboardResult =
@@ -20,7 +21,11 @@ export type LoadTeamDashboardResult =
   | { readonly kind: "blocked"; readonly message: string }
 
 export function dashboardData(
-  policy: { readonly summary: TeamPolicySummary; readonly models: Readonly<Record<string, string>> },
+  policy: {
+    readonly summary: TeamPolicySummary
+    readonly models: Readonly<Record<string, string>>
+    readonly favorites: readonly string[]
+  },
   agents: readonly AgentInfo[],
   catalog: { readonly models: readonly ModelInfo[]; readonly providers: readonly ProviderInfo[]; readonly modelError?: string },
   warning?: string,
@@ -45,5 +50,6 @@ export function dashboardData(
     agentsSupported: summary.agentsSupported ?? false,
     ...(summary.agentsError === undefined ? {} : { agentsError: summary.agentsError }),
     defaultAgent: summary.defaultAgent === true,
+    favorites: policy.favorites,
   }
 }

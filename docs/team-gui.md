@@ -29,14 +29,16 @@ Desktop 窗口用官方 `@opencode/plugin/gui` 注册 `Panel`、`Slot`、`MenuIt
   权限摘要。Prompt 只取生效的 `AgentInfo.system`，缺失时明示，不从插件提示词文件补造。
   没有独立模型的主代理显示原生会话选择，不把其他会话或主代理的模型标成该 Agent 的实际模型。
 - `view/team-policy.ts` 共用 RPC 回执与错误处理。以 `getTeamPolicy` 读取唯一策略，以
-  `setAgentModel` 保存模型或清除（`model: null`），新值由 Server 复核。未确认的回执不显示成功。
+  `setAgentModel` 保存模型或清除（`model: null`），以 `setModelFavorite` 切换收藏，新值由 Server
+  复核。未确认的回执不显示成功。
   存储、执行、冲突与旧版迁移契约见[策略](./team-policy.md)。Desktop 在连接同一服务端时与 TUI
   共用策略，不广播本地 UI 状态；重新打开 Team 标签或手动刷新可读到写入结果。
 - 切换会话、目录、连接或客户端变化时重新绑定数据。读取通过 `createLatest` 隔离刷新前后的请求。
   关闭 Team 标签或数据作用域会取消等待并拒绝应用旧回执。
   已经抵达 Server 的写入不保证可以撤回，重新打开时以服务端策略为准。
-- 收藏用官方 `Store.global` 按 Desktop 插件保存基础模型引用。SDK 未提供读取 TUI 私有存储的能力，
-  两端收藏各自独立，不写团队策略或 OpenCode 自带的模型收藏。
+- 收藏也走团队策略：`getTeamPolicy` 带回 `favorites`，`setModelFavorite` 保存或取消基础模型引用。
+  Desktop 不保留本地收藏副本，TUI 与 Desktop 连接同一服务端时看到同一份收藏；仍不读写
+  OpenCode 自带的模型收藏。
 
 默认主代理复用 Server `getTeamPolicy`/`setDefaultAgent`，不改配置文件或已有会话。开关表示已保存
 的偏好，用户配置的 `default_agent` 和会话显式选择仍优先。Desktop 2.4.3 的新会话编辑器在

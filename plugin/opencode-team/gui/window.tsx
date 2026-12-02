@@ -5,8 +5,6 @@ import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-j
 import {
   buildDashboardGroups,
   feedbackDismissMs,
-  normalizeFavorites,
-  toggleFavorite,
   type DashboardAgent,
   type Feedback,
 } from "../view/model.ts"
@@ -18,8 +16,6 @@ import { desktopTeam, missingLocation } from "./data.ts"
 interface DesktopTeamProps {
   readonly ctx: Context
   readonly session: MountedSession
-  readonly favorites: { readonly models: readonly string[] }
-  readonly updateFavorites: (update: (draft: unknown) => string[]) => void
 }
 
 interface Binding {
@@ -53,8 +49,6 @@ export function DesktopTeam(props: DesktopTeamProps) {
       left?.location.directory === right?.location.directory &&
       left?.location.workspaceID === right?.location.workspaceID,
   })
-  const favorites = createMemo(() => normalizeFavorites(props.favorites))
-
   return (
     <Show keyed when={binding()} fallback={
       <TeamDashboard
@@ -62,7 +56,7 @@ export function DesktopTeam(props: DesktopTeamProps) {
         blocked={problem()}
         loading={false}
         busy={false}
-        favorites={favorites()}
+        favorites={[]}
         onSave={() => {}}
         onDefaultAgent={() => {}}
         onToggleFavorite={() => {}}
@@ -73,19 +67,16 @@ export function DesktopTeam(props: DesktopTeamProps) {
           binding={current}
           signal={props.ctx.signal}
           current={() => binding() === current}
-          favorites={favorites()}
-          updateFavorites={props.updateFavorites}
         />
       )}
     </Show>
   )
 }
 
-interface ConnectedTeamProps extends Pick<DesktopTeamProps, "updateFavorites"> {
+interface ConnectedTeamProps {
   readonly binding: Binding
   readonly signal: AbortSignal
   readonly current: () => boolean
-  readonly favorites: readonly string[]
 }
 
 function ConnectedTeam(props: ConnectedTeamProps) {
@@ -129,6 +120,7 @@ function ConnectedTeam(props: ConnectedTeamProps) {
         agent.id === "orchestrator" && !agent.hidden && agent.mode !== "subagent"),
     }
   })
+  const favorites = () => data()?.favorites ?? []
   const warning = () => {
     const value = data()
     if (!value) return undefined
@@ -163,6 +155,7 @@ function ConnectedTeam(props: ConnectedTeamProps) {
             ...value,
             overrides: result.models ?? value.overrides,
             defaultAgent: result.defaultAgent ?? value.defaultAgent,
+            favorites: result.favorites ?? value.favorites,
           },
         })
       }
@@ -192,18 +185,14 @@ function ConnectedTeam(props: ConnectedTeamProps) {
       busy={busy()}
       warning={warning()}
       feedback={feedback()}
-      favorites={props.favorites}
+      favorites={favorites()}
       onRefresh={refresh}
       onSave={save}
       onDefaultAgent={(enabled) => {
         if (dashboard()?.defaultAgentAvailable) void mutate(() => api.setDefault(enabled))
       }}
       onToggleFavorite={(ref) => {
-        try {
-          props.updateFavorites((draft) => toggleFavorite(normalizeFavorites(draft), ref))
-        } catch (error) {
-          setFeedback({ tone: "error", message: `收藏操作失败：${errorMessage(error)}` })
-        }
+        void mutate(() => api.favorite(ref, !favorites().includes(ref)))
       }}
     />
   )

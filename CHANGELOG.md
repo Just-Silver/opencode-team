@@ -7,6 +7,13 @@
 
 ## [Unreleased]
 
+## [0.2.5-beta.1] - 2026-12-02
+
+### Changed
+
+- 模型收藏并入团队策略 `team-policy` 的 `favorites`，TUI 与 Desktop 读写同一份；不再使用 TUI
+  本地存储 `team-favorites`，旧收藏文件不会被读取。
+
 ## [0.2.5-beta.0] - 2026-12-02
 
 ### Added

@@ -68,10 +68,8 @@ view/model.ts → ../model-ref.ts, ../team-ids.ts
 - 模型目录与供应商：只用于展示名称和模型选择；目录失败时面板仍可查看 Agent 与 Prompt，
   模型名称回退为原始引用；打开模型配置时会重试一次，保存时由服务端再校验。
 - 策略冲突、缺少工具钩子、策略损坏：按原有安全路径直接阻止打开。
-- 模型收藏：存于 TUI 插件持久存储 `team-favorites`（基础模型引用，不含 Variant），跨重启保留、
-  多个 TUI 实例同步；不进入模型策略，也不读写 `/models` 的私有收藏。
-- 宿主 `ctx.storage.store` 按存储文件路径缓存实例（`packages/tui/src/context/storage.tsx`），
-  同一 key 重复获取返回同一个 store 与 update 闭包，重复打开 `/team` 不会累积订阅。
+- 模型收藏：存于团队策略 `team-policy` 的 `favorites`（基础模型引用，不含 Variant），与 Desktop
+  共用；跨重启保留，读写经 RPC，不读写 `/models` 的私有收藏。
 
 Dashboard 只展示团队范围：Orchestrator、所有可见子代理，以及已保存但不在团队视图的覆盖。
 Build/Plan 等其他 primary 和隐藏 Agent 不进入团队列表；如果它们已有保存的覆盖，会出现在

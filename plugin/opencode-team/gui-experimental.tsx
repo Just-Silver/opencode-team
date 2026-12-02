@@ -1,11 +1,9 @@
 /** @jsxImportSource solid-js */
-import { Schema } from "effect"
 import {
   MenuItem,
   Panel,
   Plugin,
   Slot,
-  Store,
   Style,
   type PanelTab,
   type SessionPanelMenuItem,
@@ -20,9 +18,6 @@ const tab: PanelTab = { id: "team", title: "Team", closable: "hover" }
 const label = "团队管理"
 
 export default Plugin.define({
-  stores: {
-    favorites: Store.global(Schema.Struct({ models: Schema.Array(Schema.String) }), { models: [] }),
-  },
   icons: {
     team: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.25" stroke-linecap="round">
       <circle cx="6" cy="5" r="2.25"/>
@@ -42,15 +37,7 @@ export default Plugin.define({
       width: 740,
       list: ({ open }) => open.includes(tab.id) ? [tab] : [],
       render: (props) => (
-        <DesktopTeam
-          ctx={ctx}
-          session={props.session}
-          favorites={ctx.stores.favorites.value}
-          updateFavorites={(update) => ctx.stores.favorites.update((draft) => {
-            draft.models = update(draft)
-            return undefined
-          })}
-        />
+        <DesktopTeam ctx={ctx} session={props.session} />
       ),
     })
     ctx.add(Slot, {

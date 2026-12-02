@@ -65,7 +65,7 @@ Orchestrator 不会自动成为默认主代理；用 OpenCode 的 Agent 切换�
 - 搜索框常驻聚焦，直接输入即过滤；方向键选择，`Enter` 打开模型配置，`Ctrl+R` 清除团队覆盖，
   `ESC` 返回或关闭。
 - 模型配置按 Provider 分组，`←`/`→` 与 `Tab` 切换区域和变体，`Enter` 保存，`Ctrl+R` 恢复原生。
-- 模型列表按 `Ctrl+F` 收藏当前模型，收藏项置顶显示；收藏全局共享，与 `/models` 的收藏互相独立。
+- 模型列表按 `Ctrl+F` 收藏当前模型，收藏项置顶显示；收藏与 Desktop 共用，与 `/models` 的收藏互相独立。
 - 面板顶部「默认代理」设置行选中后按 `空格` 切换：开启后新会话默认使用 Orchestrator；
   用户配置的 `default_agent` 仍优先。
 - 主代理模型只读，由 OpenCode 会话选择。
@@ -78,8 +78,8 @@ Orchestrator 不会自动成为默认主代理；用 OpenCode 的 Agent 切换�
 - Agent 列表、详情和模型配置沿用 TUI 的界面流程。在同一 Team 标签内切换，详情展示宿主提供的
   完整 Prompt 与权限规则摘要。
 - 主代理模型只读；已保存但在当前目录不可用的 Agent 只能清除旧覆盖。
-- Desktop 和 TUI 连接同一服务端时，模型覆盖与默认主代理偏好共享、重启保留。
-  Desktop 收藏只存在桌面端，不与 TUI 或 OpenCode 自带的模型收藏互通。
+- Desktop 和 TUI 连接同一服务端时，模型覆盖、默认主代理偏好与模型收藏共享、重启保留。
+  两者都不读写 OpenCode 自带的模型收藏。
 - 可以设置新会话优先使用 Orchestrator；已有会话不变，用户的 `default_agent` 配置依然优先。
   Desktop 关闭「显示 Agent」时使用宿主自己的选择，插件不强制替换。
 

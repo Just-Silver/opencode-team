@@ -350,6 +350,7 @@ test("并发保存不同 Agent 不会互相覆盖", async () => {
       reviewer: "provider-a/model-a#high",
     },
     defaultAgent: false,
+    favorites: [],
   })
 })
 
@@ -699,6 +700,7 @@ test("旧版插件仍在加载时不覆盖输入、报告冲突并拒绝改写�
       reviewer: "provider-a/model-a#high",
     },
     defaultAgent: false,
+    favorites: [],
   })
 })
 
@@ -838,6 +840,7 @@ test("默认代理开关与模型策略共用存储且互不丢失", async () =>
     version: 1,
     agents: { general: "provider-a/model-a" },
     defaultAgent: true,
+    favorites: [],
   })
 
   await handlers.setAgentModel({ agentID: "qa", model: "provider-a/model-a" })
@@ -861,7 +864,33 @@ test("开关与模型覆盖并发保存不会互相覆盖字段", async () => {
     version: 1,
     agents: { general: "provider-a/model-a" },
     defaultAgent: true,
+    favorites: [],
   })
+})
+
+test("收藏写入团队策略存储，取消收藏后移除，非法引用不改动已有收藏", async () => {
+  const storage = fakeStorage(enabledPolicy({ general: "provider-a/model-a" }))
+  const { handlers } = await register({ storage, models: CATALOG })
+
+  const saved = await handlers.setModelFavorite({ model: "provider-a/model-a#high", favorite: true })
+  assert.equal(saved.ok, true, JSON.stringify(saved))
+  assert.deepEqual(saved.favorites, ["provider-a/model-a"])
+  assert.deepEqual((await handlers.getTeamPolicy({})).favorites, ["provider-a/model-a"])
+
+  const added = await handlers.setModelFavorite({ model: "provider-a/model/img", favorite: true })
+  assert.deepEqual(added.favorites, ["provider-a/model-a", "provider-a/model/img"])
+
+  const invalid = await handlers.setModelFavorite({ model: "no-slash", favorite: true })
+  assert.equal(invalid.ok, false)
+  assert.deepEqual((await handlers.getTeamPolicy({})).favorites, [
+    "provider-a/model-a",
+    "provider-a/model/img",
+  ])
+
+  const removed = await handlers.setModelFavorite({ model: "provider-a/model-a", favorite: false })
+  assert.equal(removed.ok, true)
+  assert.deepEqual(removed.favorites, ["provider-a/model/img"])
+  assert.deepEqual((await handlers.getTeamPolicy({})).favorites, ["provider-a/model/img"])
 })
 
 test("宿主不能重载 Agent 时 Desktop 显示默认偏好已保存但需要重启", async () => {

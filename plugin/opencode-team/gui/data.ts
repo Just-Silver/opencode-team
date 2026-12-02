@@ -20,6 +20,7 @@ export function desktopTeam(client: DesktopClient, location: TeamLocation | unde
   load(): Promise<LoadTeamDashboardResult>
   save(agent: DashboardAgent, model: string | null): Promise<ModelSelectionResult>
   setDefault(enabled: boolean): Promise<ModelSelectionResult>
+  favorite(model: string, favorite: boolean): Promise<ModelSelectionResult>
 } {
   const directory = location?.directory
   if (!directory?.trim()) {
@@ -30,6 +31,7 @@ export function desktopTeam(client: DesktopClient, location: TeamLocation | unde
       load: async () => ({ kind: "blocked", message: missingLocation }),
       save: failed,
       setDefault: failed,
+      favorite: failed,
     }
   }
   const scope = { directory }
@@ -63,6 +65,7 @@ export function desktopTeam(client: DesktopClient, location: TeamLocation | unde
       }
     },
     save: policy.save,
+    favorite: policy.setFavorite,
     async setDefault(enabled) {
       const result = await policy.setDefault(enabled)
       if (!result.saved || result.tone !== "success") return result

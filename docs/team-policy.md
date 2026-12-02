@@ -46,7 +46,11 @@ providers 拆分出旧独立插件的历史见[独立迁移计划](./extraction-
 ## 存储与模型格式
 
 - 唯一事实源为服务端 `ctx.storage`，逻辑键 `team-policy`。
-- 值为 `{ "version": 1, "agents": { "<agentID>": "<model>" }, "defaultAgent": true | false }`。
+- 值为 `{ "version": 1, "agents": { "<agentID>": "<model>" }, "defaultAgent": true | false,
+  "favorites": ["<model>"] }`。
+- `favorites` 是 TUI 与 Desktop 共用的模型收藏，只存 `providerID/modelID` 基础引用（不含 Variant），
+  按加入顺序去重；非法引用按损坏处理。收藏操作保留 `agents` 与 `defaultAgent`，保存模型或切换开关
+  也保留收藏。
 - `defaultAgent` 是 TUI 与 Desktop 的「默认代理」开关，与模型覆盖共用同一键；旧值缺少该字段时
   按 `false` 读取，字段存在但不是布尔值时按损坏处理。保存模型会保留该字段，切换开关也会保留
   全部模型覆盖。

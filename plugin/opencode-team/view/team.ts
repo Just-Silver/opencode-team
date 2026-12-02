@@ -132,3 +132,12 @@ export async function setDefaultAgent(
 ): Promise<ModelSelectionResult> {
   return teamPolicy(() => ctx.client, location).setDefault(enabled)
 }
+
+export async function setModelFavorite(
+  ctx: Context,
+  location: Location,
+  model: string,
+  favorite: boolean,
+): Promise<ModelSelectionResult> {
+  return teamPolicy(() => ctx.client, location).setFavorite(model, favorite)
+}

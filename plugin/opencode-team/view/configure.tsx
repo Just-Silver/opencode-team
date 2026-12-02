@@ -1,8 +1,9 @@
 /** @jsxImportSource @opentui/solid */
 import type { Plugin } from "@opencode/plugin/tui"
+import { createSignal } from "solid-js"
 
 import { TeamDashboard } from "./dashboard.tsx"
-import { normalizeFavorites, toggleFavorite, type DashboardAgent } from "./model.ts"
+import type { DashboardAgent } from "./model.ts"
 import {
   currentLocation,
   loadTeamDashboard,
@@ -10,6 +11,7 @@ import {
   restoreAgentModel,
   saveAgentModel,
   setDefaultAgent,
+  setModelFavorite,
 } from "./team.ts"
 
 // A second /team while a model picker is open replaces the first flow; the old continuation
@@ -29,10 +31,8 @@ export async function configureTeam(ctx: Plugin.Context): Promise<void> {
   const data = result.data
   let overrides: Readonly<Record<string, string>> = data.overrides
   let closed = false
-  // 收藏是界面偏好，与模型策略分开存；与 /models 的私有 state 不互通。
-  const [favorites, setFavorites] = ctx.storage.store("team-favorites", {
-    initial: { models: [] as string[] },
-  })
+  // 收藏与模型覆盖同存 Server 策略，TUI 与 Desktop 读同一份。
+  const [favorites, setFavorites] = createSignal<readonly string[]>(data.favorites)
 
   const open = (): void => {
     if (token !== latest || closed) return
@@ -50,19 +50,12 @@ export async function configureTeam(ctx: Plugin.Context): Promise<void> {
           defaultAgent={data.defaultAgent}
           toggleDefaultAgent={(enabled) => setDefaultAgent(ctx, location, enabled)}
           refreshModels={() => refreshModels(ctx, location)}
-          favorites={normalizeFavorites(favorites)}
+          favorites={favorites()}
           toggleFavorite={async (ref) => {
-            try {
-              await setFavorites((draft) => {
-                draft.models = toggleFavorite(normalizeFavorites(draft), ref)
-              })
-              return { ok: true }
-            } catch (error) {
-              return {
-                ok: false,
-                error: error instanceof Error ? error.message : String(error),
-              }
-            }
+            const result = await setModelFavorite(ctx, location, ref, !favorites().includes(ref))
+            if (!result.saved) return { ok: false, error: result.message }
+            if (result.favorites !== undefined) setFavorites(result.favorites)
+            return { ok: true }
           }}
           theme={ctx.theme}
           layer={(factory) => ctx.keymap.layer(factory)}

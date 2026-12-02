@@ -415,28 +415,6 @@ export function buildModelRef(baseRef: string, variant: string | undefined): str
 
 export const FAVORITES_GROUP_ID = "__favorites__"
 
-/** 存储值是宿主 TUI 的持久对象；只保留合法基础引用，非法项忽略但不回写。 */
-export function normalizeFavorites(value: unknown): string[] {
-  if (typeof value !== "object" || value === null) return []
-  const models = (value as { models?: unknown }).models
-  if (!Array.isArray(models)) return []
-  const result: string[] = []
-  for (const entry of models) {
-    if (typeof entry !== "string") continue
-    const parsed = parseModelRef(entry)
-    if (parsed === undefined) continue
-    const base = `${parsed.providerID}/${parsed.id}`
-    if (!result.includes(base)) result.push(base)
-  }
-  return result
-}
-
-export function toggleFavorite(favorites: readonly string[], ref: string): string[] {
-  return favorites.includes(ref)
-    ? favorites.filter((favorite) => favorite !== ref)
-    : [...favorites, ref]
-}
-
 function matchesModel(
   model: ModelInfo,
   tokens: readonly string[],

@@ -106,6 +106,7 @@ export interface TeamPolicyHandlers {
   getTeamPolicy(input?: unknown): Promise<TeamPolicySummary>
   setAgentModel(input?: unknown): Promise<TeamPolicySummary>
   setDefaultAgent(input?: unknown): Promise<TeamPolicySummary>
+  setModelFavorite(input?: unknown): Promise<TeamPolicySummary>
 }
 
 interface MigrationMarker {
@@ -130,13 +131,14 @@ function message(error: unknown): string {
 
 function corruptPolicy(): Error {
   return new Error(
-    `Agent model policy is corrupt: expected { version: ${POLICY_VERSION}, agents: Record<string, string>, defaultAgent?: boolean }.`,
+    `Agent model policy is corrupt: expected { version: ${POLICY_VERSION}, agents: Record<string, string>, defaultAgent?: boolean, favorites?: string[] }.`,
   )
 }
 
 interface PolicyState {
   readonly agents: Record<string, string>
   readonly defaultAgent: boolean
+  readonly favorites: readonly string[]
 }
 
 async function readPolicy(storage: TeamPolicyContext["storage"]): Promise<PolicyState> {
@@ -146,7 +148,7 @@ async function readPolicy(storage: TeamPolicyContext["storage"]): Promise<Policy
   } catch (error) {
     throw new Error(`Cannot read the agent model policy: ${message(error)}`)
   }
-  if (raw === undefined) return { agents: {}, defaultAgent: false }
+  if (raw === undefined) return { agents: {}, defaultAgent: false, favorites: [] }
   if (!isRecord(raw) || raw.version !== POLICY_VERSION || !isRecord(raw.agents)) throw corruptPolicy()
   if (raw.defaultAgent !== undefined && typeof raw.defaultAgent !== "boolean") throw corruptPolicy()
   const agents: Record<string, string> = {}
@@ -156,7 +158,17 @@ async function readPolicy(storage: TeamPolicyContext["storage"]): Promise<Policy
     }
     agents[agentID] = model
   }
-  return { agents, defaultAgent: raw.defaultAgent === true }
+  const favorites: string[] = []
+  if (raw.favorites !== undefined) {
+    if (!Array.isArray(raw.favorites)) throw corruptPolicy()
+    for (const entry of raw.favorites) {
+      const ref = typeof entry === "string" ? parseModelRef(entry) : undefined
+      if (ref === undefined) throw corruptPolicy()
+      const base = formatModelRef({ providerID: ref.providerID, id: ref.id })
+      if (!favorites.includes(base)) favorites.push(base)
+    }
+  }
+  return { agents, defaultAgent: raw.defaultAgent === true, favorites }
 }
 
 async function writePolicy(storage: TeamPolicyContext["storage"], state: PolicyState): Promise<void> {
@@ -165,6 +177,7 @@ async function writePolicy(storage: TeamPolicyContext["storage"], state: PolicyS
       version: POLICY_VERSION,
       agents: state.agents,
       defaultAgent: state.defaultAgent,
+      favorites: state.favorites,
     })
   } catch (error) {
     throw new Error(`Cannot save the agent model policy: ${message(error)}`)
@@ -322,6 +335,7 @@ function unavailable(reason: string, agentsSupported: boolean, agentsError?: str
     getTeamPolicy: async () => ({ ok: false, supported: false, ...agentState, errors: [reason] }),
     setAgentModel: async () => ({ ok: false, supported: false, ...agentState, errors: [reason] }),
     setDefaultAgent: async () => ({ ok: false, supported: false, ...agentState, errors: [reason] }),
+    setModelFavorite: async () => ({ ok: false, supported: false, ...agentState, errors: [reason] }),
   }
 }
 
@@ -495,6 +509,7 @@ async function getState(
       ...agentState,
       models: policy.agents,
       defaultAgent: policy.defaultAgent,
+      favorites: policy.favorites,
       ...(options.defaultAgentError === undefined
         ? {}
         : { warnings: [`默认代理设置读取失败，当前未应用：${options.defaultAgentError}`] }),
@@ -628,6 +643,58 @@ async function setDefaultAgent(
   return getState(ctx, options, currentConflict, ensureMigration)
 }
 
+async function setModelFavorite(
+  ctx: TeamPolicyContext,
+  input: unknown,
+  options: TeamPolicyOptions,
+  currentConflict: () => Promise<TeamConflict | undefined>,
+): Promise<TeamPolicySummary> {
+  const agentsSupported = options.agentsSupported ?? false
+  if (!supportsHook(ctx)) {
+    return {
+      ok: false,
+      supported: false,
+      agentsSupported,
+      errors: ["This host cannot enforce a subagent model."],
+    }
+  }
+  const conflict = await currentConflict()
+  if (conflict !== undefined) return { ...conflictSummary(conflict), agentsSupported }
+
+  const model = isRecord(input) ? input.model : undefined
+  const favorite = isRecord(input) ? input.favorite : undefined
+  if (typeof model !== "string" || model.trim() === "") {
+    return { ok: false, supported: true, agentsSupported, errors: ["The favorite model must be a non-empty string."] }
+  }
+  if (typeof favorite !== "boolean") {
+    return { ok: false, supported: true, agentsSupported, errors: ["The favorite flag must be a boolean."] }
+  }
+  const ref = parseModelRef(model)
+  if (ref === undefined) {
+    return {
+      ok: false,
+      supported: true,
+      agentsSupported,
+      errors: [`Invalid model "${model}". Use "providerID/modelID" or "providerID/modelID#variant".`],
+    }
+  }
+  const base = formatModelRef({ providerID: ref.providerID, id: ref.id })
+
+  let favorites: readonly string[]
+  try {
+    favorites = await mutatePolicy(async () => {
+      const next = await readPolicy(ctx.storage)
+      const without = next.favorites.filter((entry) => entry !== base)
+      const updated = favorite ? [...without, base] : without
+      await writePolicy(ctx.storage, { ...next, favorites: updated })
+      return updated
+    })
+  } catch (error) {
+    return { ok: false, supported: true, agentsSupported, errors: [message(error)] }
+  }
+  return { ok: true, supported: true, agentsSupported, favorites }
+}
+
 export async function registerTeamPolicy(
   ctx: TeamPolicyContext,
   options: TeamPolicyOptions = {},
@@ -686,6 +753,7 @@ export async function registerTeamPolicy(
     setAgentModel: (input) => setAgentModel(ctx, input, options, currentConflict, ensureMigration),
     setDefaultAgent: (input) =>
       setDefaultAgent(ctx, input, options, currentConflict, ensureMigration),
+    setModelFavorite: (input) => setModelFavorite(ctx, input, options, currentConflict),
   }
 }
 

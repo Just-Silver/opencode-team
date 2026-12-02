@@ -36,6 +36,7 @@ const stateOutput = {
     agentsError: { type: "string" },
     defaultAgent: { type: "boolean" },
     models: agentModels,
+    favorites: { type: "array", items: { type: "string" } },
     errors: { type: "array", items: { type: "string" } },
     warnings: { type: "array", items: { type: "string" } },
     conflict,
@@ -75,6 +76,18 @@ export const teamRpc = {
       },
       output: stateOutput,
     },
+    setModelFavorite: {
+      input: {
+        type: "object",
+        properties: {
+          model: { type: "string", minLength: 1 },
+          favorite: { type: "boolean" },
+        },
+        required: ["model", "favorite"],
+        additionalProperties: false,
+      },
+      output: stateOutput,
+    },
   },
   events: {},
 } as const
@@ -98,6 +111,7 @@ export interface TeamPolicySummary {
   readonly agentsError?: string
   readonly defaultAgent?: boolean
   readonly models?: Readonly<Record<string, string>>
+  readonly favorites?: readonly string[]
   readonly errors?: readonly string[]
   readonly warnings?: readonly string[]
   readonly conflict?: TeamConflict
