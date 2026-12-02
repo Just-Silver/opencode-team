@@ -14,7 +14,9 @@ plugin/opencode-team/
   view/model-config.tsx   内嵌模型配置 JSX（Provider 分组、搜索、Variant）
   view/ui.tsx             共享主题组件（标题、分组、搜索、Badge、分隔线、图例、提示）
   view/model.ts           纯视图模型（状态、Prompt、权限、搜索、尺寸）
-  view/team.ts            数据加载、保存与恢复 RPC
+  view/team.ts            TUI 目录加载、默认 location 与保存回调
+  view/team-data.ts       TUI 与 Desktop 共用宿主 Agent 定义映射
+  view/team-policy.ts     TUI 与 Desktop 共用 RPC 与回执处理
 ```
 
 `view/model.ts` 与 `view/team.ts` 不导入 JSX，可直接用 `node --test` 验证；
@@ -36,7 +38,7 @@ JSX 只在 `view/*.tsx` 中出现。
   插件侧不再需要本地副本。
 - `@opentui/core`、`@opentui/solid`、`solid-js` 保持 **optional** peerDependencies：npm 不会安装
   副本；一旦装出 0.9.x 等不同 minor，会与宿主的 0.8.x 并存并破坏响应式。
-- `view/team.ts` 不依赖 TUI 渲染；模型保存复用 `setAgentModel` RPC、存储与错误处理。
+- `view/team.ts` 不依赖 TUI 渲染；界面之外的 RPC 和状态来源语义也由 [Desktop](./team-gui.md) 复用。
 
 ## 构建
 
@@ -47,6 +49,7 @@ JSX 只在 `view/*.tsx` 中出现。
 tui.ts → rpc.ts, view/configure.tsx
 view/configure.tsx → dashboard.tsx, model.ts, team.ts
 view/dashboard.tsx → model-config.tsx, ui.tsx, model.ts, team.ts
+view/team.ts → team-data.ts, team-policy.ts
 view/model.ts → ../model-ref.ts, ../team-ids.ts
 ```
 

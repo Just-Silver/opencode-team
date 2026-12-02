@@ -4,6 +4,7 @@
 
 `opencode-team` 是独立的 OpenCode V2 插件：零配置注册 Orchestrator Primary Agent、QA 与 Reviewer
 子代理，复用内置 `general`/`explore`，并按 Agent ID 为子代理指定模型与变体。
+Server 提供策略，TUI 与 Desktop 提供各自的原生管理界面。
 npm 包名 `@justsilver/opencode-team`。
 
 # 硬约束
@@ -14,8 +15,8 @@ npm 包名 `@justsilver/opencode-team`。
 - 未配置的 Agent 继承原生规则；读取失败或持久值损坏必须显式报错，不静默回退。
 - 旧版插件仍加载时不得让两份策略同时覆盖：检测冲突、停止新覆盖、通过旧 RPC 一次性导入并提示移除。
 - 不直接读写 SQLite，不自动迁移旧命名空间，不依赖供应商注册表或 HUD。
-- 同目录源码入口：`plugin/opencode-team/index.ts` 为 server，`tui.ts` 为 TUI 源码；
-  npm 的 `exports["./tui"]` 指向预编译的 `dist/tui.js`。
+- 同目录源码入口：`plugin/opencode-team/index.ts` 为 Server，`tui.ts` 为 TUI，
+  `gui-experimental.tsx` 为 Desktop；npm 的两个界面入口均使用预编译产物。
 - server 不运行时导入任何 `@opencode/*`；RPC 使用普通 JSON Schema 对象。
 - 相对导入带显式扩展名（`.ts` / `.tsx`）；Node ≥ 24 原生擦除类型测试，不引入运行时依赖。
 - 源码不放 `.opencode/plugins/`，避免本地自动发现与 npm 安装产生同 ID 重复插件。
@@ -36,8 +37,9 @@ npm 包名 `@justsilver/opencode-team`。
   `.tsx`（anomalyco/opencode#39986），保留 JSX 会首帧后不重绘或直接找不到运行时。
   `exports["./tui"]` 指向 `dist/tui.js`；`@opentui/*` 与 `solid-js` 保持 optional peer，避免 npm
   装出与宿主并存的第二套运行时。
+- Desktop 仅使用官方实验性 GUI SDK，发布单文件 CommonJS；只在 GUI 入口注册 UI，不注册 Server 或写入独立策略。
 - **冒烟由用户执行**：agent 不启动真实 OpenCode 实例、不注入按键/鼠标、不截图，也不编写或
-  提交临时渲染测试、探针和冒烟脚本；交付前只跑自动验证命令，真实 TUI、终端尺寸与视觉状态由用户验收。
+  提交临时渲染测试、探针和冒烟脚本；真实 TUI 与 Desktop 的交互、尺寸和视觉状态由用户验收。
 - **每次发版前必须先用 question 工具向用户确认版本号**，确认后再改 `package.json` 与 CHANGELOG。
 
 # 工作流程
@@ -55,6 +57,7 @@ npm install --no-package-lock
 npm run typecheck
 npm run check:prompts
 npm run build:tui
+npm run build:gui
 node --test
 node scripts/changelog.mjs check
 npm run bundle:check
@@ -62,7 +65,7 @@ npm pack --dry-run
 git diff --check
 ```
 
-以上只做自动验证。真实 TUI 冒烟、视觉检查和终端尺寸验证由用户执行，agent 不生成临时脚本或截图。
+以上只做自动验证。真实 TUI 与 Desktop 冒烟由用户执行，agent 不生成临时脚本或截图。
 CI 与 Release 工作流执行同一组检查，见 [CONTRIBUTING](CONTRIBUTING.md#npm-分发)。
 
 # 文档地图
@@ -74,6 +77,7 @@ CI 与 Release 工作流执行同一组检查，见 [CONTRIBUTING](CONTRIBUTING.
 | `AGENTS.md` | agent：硬约束、工作流程、验证要求、本表 | 使用教程、完整设计、发版操作步骤 |
 | `docs/team-policy.md` | 开发者：Agent 注册、按 Agent 模型策略、存储、迁移、冲突与执行边界 | 安装步骤、角色细节、发布历史 |
 | `docs/team-tui.md` | 开发者：TUI Dashboard 架构、数据来源、状态语义、键盘与渲染验证 | 安装教程、模型存储契约、发布流程 |
+| `docs/team-gui.md` | 开发者：Desktop GUI 入口、会话绑定与刷新、状态共享、SDK 能力与验收边界 | 安装教程、模型存储契约、发布流程 |
 | `docs/team-agents.md` | 开发者：Orchestrator/QA/Reviewer 角色、提示词来源与职责、权限边界 | 模型存储契约、发版流程 |
 | `plugin/opencode-team/prompts/` | 提示词唯一来源：按角色拆分的 `description`（Frontmatter）与 System Prompt 正文 | 注册、权限与模型策略 |
 | `docs/extraction-plan.md` | 实现者：旧独立插件迁移历史与验收记录 | 当前契约、使用教程 |

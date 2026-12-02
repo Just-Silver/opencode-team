@@ -1,2 +1,3 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+plugin/opencode-team/prompts.generated.ts text eol=lf

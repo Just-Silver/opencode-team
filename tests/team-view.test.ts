@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
+import { desktopTeam } from "../plugin/opencode-team/gui/data.ts"
 import {
   registerTeamPolicy,
   type TeamPolicyContext,
@@ -290,8 +291,159 @@ async function harness(input: HarnessInput) {
     },
   }
 
-  return { ctx, calls, storage, handlers }
+  const desktopClient: Parameters<typeof desktopTeam>[0] = {
+    rpc: ctx.client.rpc,
+    agent: {
+      list: async ({ location } = {}) => ({
+        location,
+        data: ctx.data.location.agent.list(location),
+      }),
+    },
+    model: {
+      list: async ({ location } = {}) => ({
+        location,
+        data: ctx.data.location.model.list(location),
+      }),
+    },
+    provider: {
+      list: async ({ location } = {}) => ({
+        location,
+        data: ctx.data.location.provider.list(location),
+      }),
+    },
+  }
+
+  return { ctx, calls, storage, handlers, desktopClient }
 }
+
+test("Desktop 从会话目录读取宿主定义与团队策略，和 TUI 共用保存与清除结果", async () => {
+  const agents = AGENTS.map((agent) => agent.id === "qa"
+    ? { ...agent, model: { providerID: "provider-b", id: "beta" }, system: "生效的 QA Prompt" }
+    : agent)
+  const { ctx, calls, desktopClient } = await harness({
+    agents,
+    policy: { qa: "provider-a/alpha#high", removed: "provider-b/beta" },
+  })
+  const desktop = desktopTeam(desktopClient, CURRENT_LOCATION)
+  const loaded = await desktop.load()
+  assert.equal(loaded.kind, "ready")
+  if (loaded.kind !== "ready") return
+  const { data } = loaded
+  assert.deepEqual(data.overrides, { qa: "provider-a/alpha#high", removed: "provider-b/beta" })
+  assert.deepEqual(data.models.map((model) => model.id), ["alpha", "beta"])
+  const groups = buildDashboardGroups(data.agents, data.overrides, data.models, data.providers)
+  const qa = groups.flatMap((group) => group.agents).find((agent) => agent.id === "qa")!
+  assert.equal(qa.prompt.text, "生效的 QA Prompt")
+  assert.equal(qa.source, "team")
+  assert.deepEqual(calls.getLocations, [CURRENT_LOCATION])
+  assert.deepEqual(calls.agentListLocations, [CURRENT_LOCATION])
+  assert.deepEqual(calls.modelListLocations, [CURRENT_LOCATION])
+  assert.deepEqual(calls.providerListLocations, [CURRENT_LOCATION])
+
+  const saved = await desktop.save(qa, "provider-a/alpha#low")
+  assert.equal(saved.saved, true)
+  assert.equal(saved.models?.qa, "provider-a/alpha#low")
+  const tui = await loadTeamDashboard(ctx, CURRENT_LOCATION)
+  assert.equal(tui.kind === "ready" && tui.data.overrides.qa, "provider-a/alpha#low")
+
+  const cleared = await desktop.save(qa, null)
+  assert.equal(cleared.saved, true)
+  assert.deepEqual(cleared.models, { removed: "provider-b/beta" })
+  const restored = buildDashboardGroups(data.agents, cleared.models!, data.models, data.providers)
+    .flatMap((group) => group.agents).find((agent) => agent.id === "qa")
+  assert.equal(restored?.source, "agent")
+  assert.equal(restored?.effectiveModel, "provider-b/beta")
+  assert.deepEqual(calls.setLocations, [CURRENT_LOCATION, CURRENT_LOCATION])
+})
+
+test("Desktop 不写入主代理和不可用 Agent，拒绝服务端判定无效的模型和 Variant", async () => {
+  const { desktopClient, calls, storage } = await harness({
+    policy: { removed: "provider-a/alpha" },
+  })
+  const desktop = desktopTeam(desktopClient, CURRENT_LOCATION)
+  assert.equal((await desktop.save(dashboardAgent("orchestrator"), "provider-a/alpha")).saved, false)
+  assert.equal((await desktop.save(dashboardAgent("removed", { removed: "provider-a/alpha" }), "provider-a/alpha")).saved, false)
+  assert.deepEqual(calls.setLocations, [])
+  const qa = dashboardAgent("qa")
+  for (const [agent, model, error] of [
+    [qa, "provider-a/missing", /missing/],
+    [qa, "provider-a/alpha#missing", /variant/i],
+    [{ ...qa, id: "removed" }, "provider-a/alpha", /removed/],
+  ] as const) {
+    const failed = await desktop.save(agent, model)
+    assert.equal(failed.saved, false)
+    assert.equal(failed.tone, "error")
+    assert.match(failed.message, error)
+  }
+  assert.deepEqual(storage.map.get(POLICY_KEY), { version: 1, agents: { removed: "provider-a/alpha" } })
+})
+
+test("Desktop 显式阻止损坏、冲突、缺钩子及 Server RPC 未注册的策略", async () => {
+  const options: readonly [HarnessInput, RegExp][] = [
+    [{ storage: fakeStorage({ [POLICY_KEY]: { version: 99 } }) }, /version|损坏/i],
+    [{ conflict: { pluginID: "opencode-subagent-model" } }, /旧版插件/],
+    [{ hook: false }, /工具钩子/],
+    [{ getThrows: Object.assign(new Error("Unknown RPC method"), { type: "rpc.method_not_found" }) }, /Server 插件/],
+  ]
+  for (const [input, reason] of options) {
+    const { desktopClient, calls } = await harness(input)
+    const result = await desktopTeam(desktopClient, CURRENT_LOCATION).load()
+    assert.equal(result.kind, "blocked")
+    if (result.kind === "blocked") assert.match(result.message, reason)
+    assert.deepEqual(calls.agentListLocations, [])
+  }
+})
+
+test("Desktop 缺少会话目录时不会读取或写入服务端的默认目录", async () => {
+  const { desktopClient, calls } = await harness({})
+  const desktop = desktopTeam(desktopClient, {})
+  const loaded = await desktop.load()
+  assert.equal(loaded.kind, "blocked")
+  if (loaded.kind === "blocked") assert.match(loaded.message, /项目目录/)
+  assert.equal((await desktop.save(dashboardAgent("qa"), "provider-a/alpha")).saved, false)
+  assert.deepEqual(calls.getLocations, [])
+  assert.deepEqual(calls.setLocations, [])
+})
+
+test("Desktop 在模型目录读取失败时仍可清除覆盖，Agent 列表失败时不得伪造定义", async () => {
+  const { desktopClient } = await harness({ policy: { qa: "provider-a/alpha" }, modelsListError: true })
+  const desktop = desktopTeam(desktopClient, CURRENT_LOCATION)
+  const loaded = await desktop.load()
+  assert.equal(loaded.kind, "ready")
+  if (loaded.kind !== "ready") return
+  assert.match(loaded.data.modelError!, /模型目录读取失败/)
+  assert.deepEqual(loaded.data.models, [])
+  assert.equal((await desktop.save(dashboardAgent("qa", loaded.data.overrides), null)).saved, true)
+
+  const unavailable = await harness({ agentsListError: true })
+  const blocked = await desktopTeam(unavailable.desktopClient, CURRENT_LOCATION).load()
+  assert.equal(blocked.kind, "blocked")
+  if (blocked.kind === "blocked") assert.match(blocked.message, /无法读取 Agent 列表/)
+})
+
+test("Desktop 不把未确认覆盖的 RPC 回复显示成保存成功", async () => {
+  const { desktopClient } = await harness({})
+  const rpc = desktopClient.rpc
+  desktopClient.rpc = ((definition) => ({
+    ...rpc(definition),
+    setAgentModel: async () => ({ ok: true, supported: true, models: {} }),
+  })) as typeof rpc
+  const saved = await desktopTeam(desktopClient, CURRENT_LOCATION).save(
+    dashboardAgent("qa"), "provider-a/alpha#low",
+  )
+  assert.equal(saved.saved, false)
+  assert.match(saved.message, /未返回已确认/)
+})
+
+test("Desktop 默认主代理开关写入同一策略，不改变已有模型覆盖", async () => {
+  const { ctx, desktopClient } = await harness({ policy: { qa: "provider-a/alpha" } })
+  const desktop = desktopTeam(desktopClient, CURRENT_LOCATION)
+  assert.equal((await desktop.setDefault(true)).defaultAgent, true)
+  const tui = await loadTeamDashboard(ctx, CURRENT_LOCATION)
+  assert.equal(tui.kind === "ready" && tui.data.defaultAgent, true)
+  assert.deepEqual(tui.kind === "ready" && tui.data.overrides, { qa: "provider-a/alpha" })
+  assert.equal((await desktop.setDefault(false)).defaultAgent, false)
+})
 
 test("面板按团队范围分组：保留 Orchestrator 与所有可见子代理，排除其他主代理和隐藏 Agent", () => {
   const groups = buildDashboardGroups(inputs(), {}, [ALPHA], PROVIDERS)

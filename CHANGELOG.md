@@ -5,6 +5,16 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [Unreleased]
+
+## [0.2.5-beta.0] - 2026-12-02
+
+### Added
+
+- 在 OpenCode Desktop 增加原生 Team 面板，可从会话标题行的团队图标或右侧「+」打开，
+  可查看生效的 Agent 定义、管理模型与 Variant 覆盖，
+  以及切换新会话的默认主代理。模型策略与 TUI 共用，桌面收藏独立保存。
+
 ## [0.2.4] - 2026-11-18
 
 ### Added

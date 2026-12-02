@@ -14,5 +14,6 @@
     "types": [],
     "lib": ["ES2023", "DOM"]
   },
-  "include": ["plugin/**/*.ts", "plugin/**/*.tsx"]
+  "include": ["plugin/**/*.ts", "plugin/**/*.tsx"],
+  "exclude": ["plugin/opencode-team/gui-experimental.tsx", "plugin/opencode-team/gui"]
 }

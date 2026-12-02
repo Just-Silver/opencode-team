@@ -1,6 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
+import { desktopTeam } from "../plugin/opencode-team/gui/data.ts"
 import plugin from "../plugin/opencode-team/index.ts"
 import { detectLegacyPlugin } from "../plugin/opencode-team/legacy.ts"
 import type { TeamPolicyHandlers } from "../plugin/opencode-team/policy.ts"
@@ -861,6 +862,21 @@ test("开关与模型覆盖并发保存不会互相覆盖字段", async () => {
     agents: { general: "provider-a/model-a" },
     defaultAgent: true,
   })
+})
+
+test("宿主不能重载 Agent 时 Desktop 显示默认偏好已保存但需要重启", async () => {
+  const storage = fakeStorage(enabledPolicy({ general: "provider-a/model-a" }))
+  const { handlers } = await register({ storage, models: CATALOG })
+  const desktop = desktopTeam({
+    rpc: () => handlers,
+  } as Parameters<typeof desktopTeam>[0], { directory: "D:\\projects\\demo" })
+
+  const result = await desktop.setDefault(true)
+  assert.equal(result.saved, true)
+  assert.equal(result.defaultAgent, true)
+  assert.equal(result.tone, "warning")
+  assert.match(result.message, /重启/)
+  assert.equal((await handlers.getTeamPolicy({})).defaultAgent, true)
 })
 
 test("旧结构缺少 defaultAgent 视为关闭，字段非布尔视为损坏", async () => {

@@ -47,7 +47,7 @@ providers 拆分出旧独立插件的历史见[独立迁移计划](./extraction-
 
 - 唯一事实源为服务端 `ctx.storage`，逻辑键 `team-policy`。
 - 值为 `{ "version": 1, "agents": { "<agentID>": "<model>" }, "defaultAgent": true | false }`。
-- `defaultAgent` 是 `/team` 面板的「默认代理」开关，与模型覆盖共用同一键；旧值缺少该字段时
+- `defaultAgent` 是 TUI 与 Desktop 的「默认代理」开关，与模型覆盖共用同一键；旧值缺少该字段时
   按 `false` 读取，字段存在但不是布尔值时按损坏处理。保存模型会保留该字段，切换开关也会保留
   全部模型覆盖。
 - 版本号仍为 `1`；降级到不认识该字段的旧版本后保存模型会丢掉开关，需要重新开启。
@@ -153,8 +153,10 @@ providers 拆分出旧独立插件的历史见[独立迁移计划](./extraction-
 - `packages/core/src/plugin/supervisor.ts`：重复插件 ID 会被记为失败；外部插件在 `pre`，
   配置 Agent 插件在 `post`，因此用户 Agent 配置覆盖插件默认值。
 - `packages/core/src/agent.ts`：默认主代理依次取 `data.default`、内置 `build`、首个可选 primary；
-  本插件默认不调用 `editor.default`。只有用户在 `/team` 面板显式开启「默认代理」开关时，才在
+  本插件默认不调用 `editor.default`。只有用户从团队面板显式开启「默认代理」开关时，才在
   transform 中设置 `orchestrator`；配置 Agent 插件在 `post` 运行，用户 `default_agent` 仍优先。
+  开关保存后重载当前 location 的 Agent 定义；其他已运行的 location 在下次读取团队策略或
+  重启时同步，已有会话不变。
 - `packages/core/src/plugin.ts` 与 `packages/core/src/state.ts`：每个插件有独立 activation scope，
   卸载时关闭 scope，`agent.transform` 的 finalizer 会移除团队成员。
 - `packages/core/src/plugin/host.ts` 的 `rpc.client` 与 `packages/core/src/rpc.ts` 的 `call`：
@@ -184,6 +186,6 @@ providers 拆分出旧独立插件的历史见[独立迁移计划](./extraction-
 尺寸模型，以及内嵌模型配置的 Provider 分组、区域切换、过滤后选中项、语义色映射、Variant、
 保存与失败提示。权限用例复刻宿主的最后命中、deny 优先于 saved allow、会话追加、
 工具可见性、`edit/write/patch` 共用动作和子会话取用规则，并验证插件只注入 QA/Reviewer 的
-`question` / `subagent` 拒绝、用户配置可覆盖。TUI 视觉、键盘与真实交互由用户手动验证，不提交临时渲染脚本；
-双入口 esbuild、`npm pack --dry-run`、`git diff --check` 作为回归验证。
+`question` / `subagent` 拒绝、用户配置可覆盖。自动验证命令见 [AGENTS](../AGENTS.md#验证要求)；
+界面实际交互由用户手动验证。
 未进行真实供应商请求或旧 SQLite 数据操作。

@@ -2,7 +2,7 @@
 // （anomalyco/opencode#39986），因此发布前把 TUI 依赖图预编译成 .js，让 JSX 运行时
 // 导入以普通 import 形式存在，从而被宿主的运行时改写覆盖到。
 import { transformSync } from "@babel/core"
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, rmdirSync, writeFileSync } from "node:fs"
 import path from "node:path"
 
 const root = path.resolve(import.meta.dirname, "..")
@@ -85,7 +85,21 @@ function compile(relative) {
   for (const dependency of dependencies) compile(dependency)
 }
 
-rmSync(outputRoot, { recursive: true, force: true })
+// 只清理上次编译留下的 .js，保留 dist 中独立的 GUI .cjs 产物；空的 TUI 子目录一并删除。
+function removeCompiledJs(directory) {
+  if (!existsSync(directory)) return
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const file = path.join(directory, entry.name)
+    if (entry.isDirectory()) {
+      removeCompiledJs(file)
+      if (readdirSync(file).length === 0) rmdirSync(file)
+    } else if (entry.isFile() && entry.name.endsWith(".js")) {
+      rmSync(file)
+    }
+  }
+}
+
+removeCompiledJs(outputRoot)
 compile(entry)
 
 const leftovers = [...compiled].filter((file) => !/\.(?:ts|tsx)$/.test(file))

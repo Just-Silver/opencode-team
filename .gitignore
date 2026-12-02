@@ -49,6 +49,9 @@ web_modules/
 # TypeScript cache
 *.tsbuildinfo
 
+# 本地目录插件按官方回退规则从自身目录根读取预构建 GUI
+plugin/opencode-team/gui-experimental.cjs
+
 # Optional npm cache directory
 .npm
 

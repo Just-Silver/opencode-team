@@ -1,0 +1,13 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "jsxImportSource": "solid-js",
+    "types": ["vite/client", "node"]
+  },
+  "include": [
+    "plugin/opencode-team/gui-experimental.tsx",
+    "plugin/opencode-team/gui/**/*.ts",
+    "plugin/opencode-team/gui/**/*.tsx"
+  ],
+  "exclude": []
+}
