@@ -57,7 +57,7 @@ export function DesktopTeam(props: DesktopTeamProps) {
         loading={false}
         busy={false}
         favorites={[]}
-        onSave={() => {}}
+        onSave={async () => ({ saved: false, tone: "info", message: "" })}
         onDefaultAgent={() => {}}
         onToggleFavorite={() => {}}
       />
@@ -139,15 +139,19 @@ function ConnectedTeam(props: ConnectedTeamProps) {
     setChange(undefined)
     setVersion((value) => value + 1)
   }
-  async function mutate(run: () => Promise<ModelSelectionResult>): Promise<void> {
+  async function mutate(run: () => Promise<ModelSelectionResult>): Promise<ModelSelectionResult> {
     const base = request.latest
     const value = data()
-    if (!value || !base || busy() || signal.aborted || !props.current()) return
+    if (!value || !base || busy() || signal.aborted || !props.current()) {
+      return { saved: false, tone: "info", message: "当前无法提交，请稍后重试。" }
+    }
     setBusy(true)
     setFeedback(undefined)
     try {
       const result = await run()
-      if (signal.aborted || !props.current() || request.latest !== base) return
+      if (signal.aborted || !props.current() || request.latest !== base) {
+        return { saved: false, tone: "warning", message: "团队数据已刷新，请基于最新配置重试。" }
+      }
       if (result.saved) {
         setChange({
           base,
@@ -160,20 +164,29 @@ function ConnectedTeam(props: ConnectedTeamProps) {
         })
       }
       setFeedback({ tone: result.tone, message: result.message })
+      return result
     } catch (error) {
+      const message = `保存失败：${errorMessage(error)}`
       if (!signal.aborted && props.current()) {
-        setFeedback({ tone: "error", message: `保存失败：${errorMessage(error)}` })
+        setFeedback({ tone: "error", message })
       }
+      return { saved: false, tone: "error", message }
     } finally {
       if (!signal.aborted) setBusy(false)
     }
   }
 
-  function save(agent: DashboardAgent, model: string | null) {
+  function save(agent: DashboardAgent, model: string | null): Promise<ModelSelectionResult> {
     const view = dashboard()
     const latest = view?.groups.flatMap((group) => group.agents).find((entry) => entry.id === agent.id)
-    if (!latest || (model === null ? !latest.canRestore : !latest.canConfigure || view?.modelError !== undefined)) return
-    void mutate(() => api.save(latest, model))
+    if (!latest || (model === null ? !latest.canRestore : !latest.canConfigure || view?.modelError !== undefined)) {
+      return Promise.resolve({
+        saved: false,
+        tone: "info",
+        message: "当前 Agent 或模型目录不允许这次写入。",
+      })
+    }
+    return mutate(() => api.save(latest, model))
   }
 
   return (

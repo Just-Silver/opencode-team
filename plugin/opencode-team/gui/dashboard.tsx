@@ -1,22 +1,43 @@
 /** @jsxImportSource solid-js */
 import type { ModelInfo, ProviderInfo } from "@opencode/client"
 import { usePlugin, type Ui } from "@opencode/plugin/gui"
-import { createEffect, createMemo, createSignal, For, on, Show } from "solid-js"
+import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Show } from "solid-js"
 
+import { errorMessage, type ModelSelectionResult } from "../view/team-policy.ts"
 import {
   effectTone,
   filterDashboardGroups,
   parseModelRef,
   resolveModel,
   roleLabel,
-  settingsRowVisible,
   variantsFor,
   type DashboardAgent,
   type DashboardGroup,
   type Feedback,
 } from "../view/model.ts"
-import { TeamModelPicker } from "./model-picker.tsx"
-import { Badge, Banner, ClearConfirm, FeedbackLine, effectLabel, toneClass } from "./parts.tsx"
+import {
+  draftBaselineSync,
+  draftCanSave,
+  draftForAgent,
+  draftModelRef,
+  leaveAfterSave,
+  leaveRequest,
+  selectDraftModel,
+  selectDraftVariant,
+  type LeaveRequest,
+  type LeaveTarget,
+  type ModelDraft,
+} from "./draft.ts"
+import { TeamModelEditor } from "./model-picker.tsx"
+import {
+  Badge,
+  Banner,
+  ClearConfirm,
+  FeedbackLine,
+  SearchBox,
+  effectLabel,
+  toneClass,
+} from "./parts.tsx"
 
 export interface TeamDashboardProps {
   readonly location?: string
@@ -35,7 +56,8 @@ export interface TeamDashboardProps {
   readonly feedback?: Feedback
   readonly favorites: readonly string[]
   readonly onRefresh?: () => void
-  readonly onSave: (agent: DashboardAgent, model: string | null) => void
+  /** 返回服务端回执；“保存并离开”只在该回执确认成功后才切换目标。 */
+  readonly onSave: (agent: DashboardAgent, model: string | null) => Promise<ModelSelectionResult>
   readonly onDefaultAgent: (enabled: boolean) => void
   readonly onToggleFavorite: (ref: string) => void
 }
@@ -47,9 +69,32 @@ export function TeamDashboard(props: TeamDashboardProps) {
   const [selectedID, setSelectedID] = createSignal("")
   const [query, setQuery] = createSignal("")
   const [configAgentID, setConfigAgentID] = createSignal<string>()
+  const [draft, setDraft] = createSignal<ModelDraft>()
+  const [baselineRef, setBaselineRef] = createSignal<string | undefined>()
   const [pendingClearID, setPendingClearID] = createSignal<string>()
+  const [clearError, setClearError] = createSignal("")
+  const [notice, setNotice] = createSignal<string>()
+  const [saving, setSaving] = createSignal(false)
+  const [leave, setLeave] = createSignal<LeaveRequest>()
+  const [leaveError, setLeaveError] = createSignal("")
+  const [short, setShort] = createSignal(false)
   let detailRef: HTMLElement | undefined
+  let rootRef: HTMLElement | undefined
 
+  // 面板高度由宿主分配，可能远小于视口；用实际高度决定是否允许外层滚动。
+  onMount(() => {
+    if (rootRef === undefined || typeof ResizeObserver === "undefined") return
+    const observer = new ResizeObserver((entries) => {
+      const height = entries[0]?.contentRect.height ?? 0
+      if (height <= 0) return
+      // 进入/退出用不同阈值，避免外层滚动改变测量后反复抖动。
+      setShort((wasShort) => (wasShort ? height < 660 : height < 620))
+    })
+    observer.observe(rootRef)
+    onCleanup(() => observer.disconnect())
+  })
+
+  const models = () => props.data?.models ?? []
   const rows = createMemo(() => (props.data?.groups ?? []).flatMap((group) => group.agents))
   const visibleGroups = createMemo(() => filterDashboardGroups(props.data?.groups ?? [], query()))
   const visibleRows = createMemo(() => visibleGroups().flatMap((group) => group.agents))
@@ -69,10 +114,22 @@ export function TeamDashboard(props: TeamDashboardProps) {
       ? undefined
       : rows().find((agent) => agent.id === pendingClearID()),
   )
-  const settingsVisible = () =>
-    settingsRowVisible(query(), { hasAgents: visibleRows().length > 0 })
+  const editing = () => (props.blocked === undefined ? configAgent() : undefined)
+  const editorBusy = () => props.busy || saving()
+  const canSaveDraft = () => {
+    const agent = configAgent()
+    const value = draft()
+    return (
+      agent !== undefined &&
+      value !== undefined &&
+      draftCanSave(value, agent, models(), props.data?.modelError)
+    )
+  }
+  const leaveBusy = () => saving() || props.busy
 
   createEffect(() => {
+    // 编辑中的对象由 configAgentID 绑定；搜索过滤不得改写选中行或换成别的 Agent。
+    if (configAgentID() !== undefined) return
     const id = activeID()
     if (id !== "" && id !== selectedID()) setSelectedID(id)
     // 搜索过滤可能在不经过 selectAgent 的情况下换行，确认条不能留到另一个 Agent 上。
@@ -80,10 +137,64 @@ export function TeamDashboard(props: TeamDashboardProps) {
   })
 
   createEffect(() => {
+    const message = notice()
+    if (message === undefined) return
+    const timer = setTimeout(() => setNotice(undefined), 6000)
+    onCleanup(() => clearTimeout(timer))
+  })
+
+  createEffect(() => {
     const id = configAgentID()
     if (id === undefined) return
-    if (props.data !== undefined && configAgent() === undefined) setConfigAgentID(undefined)
+    if (props.data !== undefined && configAgent() === undefined) {
+      setConfigAgentID(undefined)
+      setDraft(undefined)
+      setBaselineRef(undefined)
+      setPendingClearID(undefined)
+      if (leave() !== undefined) {
+        setLeave(undefined)
+        setLeaveError("")
+        setNotice("正在配置的 Agent 已不在当前团队视图中，已取消离开。")
+      } else {
+        setNotice("正在配置的 Agent 已不在当前团队视图中，已返回详情。")
+      }
+    }
   })
+
+  // 服务端基线变化时同步草稿；普通刷新、搜索、主题与收藏不会触发该键的变化。
+  createEffect(
+    on(
+      () => {
+        const agent = configAgent()
+        if (agent === undefined) return ""
+        return `${agent.id}\u0000${agent.known ? "1" : "0"}\u0000${agent.teamModel ?? ""}\u0000${agent.hostModel ?? ""}`
+      },
+      (key, previous) => {
+        if (key === "" || key === previous) return
+        const agent = configAgent()
+        if (agent === undefined) return
+        const next = draftForAgent(agent)
+        const nextRef = draftModelRef(next)
+        const value = draft()
+        const currentRef = value === undefined ? undefined : draftModelRef(value)
+        const previousBaseline = baselineRef()
+        if (
+          draftBaselineSync({
+            ...(previousBaseline === undefined ? {} : { baselineRef: previousBaseline }),
+            ...(currentRef === undefined ? {} : { draftRef: currentRef }),
+            ...(nextRef === undefined ? {} : { nextDraftRef: nextRef }),
+          }) === "reset"
+        ) {
+          setDraft(next)
+          setBaselineRef(nextRef)
+          return
+        }
+        setNotice("服务端配置已更新，未保存的模型草稿已保留。")
+        setBaselineRef(nextRef)
+      },
+      { defer: true },
+    ),
+  )
 
   createEffect(
     on(
@@ -95,7 +206,39 @@ export function TeamDashboard(props: TeamDashboardProps) {
     ),
   )
 
+  // 离开确认是面板内模态框：Esc 或点击遮罩都等同于“继续编辑”，草稿保留。
+  createEffect(() => {
+    if (leave() === undefined) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return
+      event.preventDefault()
+      event.stopPropagation()
+      stayEditing()
+    }
+    window.addEventListener("keydown", onKey, true)
+    onCleanup(() => window.removeEventListener("keydown", onKey, true))
+  })
+
+  // 清除确认是内联的，Esc 只取消确认，不退出模型配置。
+  createEffect(() => {
+    if (pendingClearID() === undefined || leave() !== undefined) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return
+      event.preventDefault()
+      event.stopPropagation()
+      setPendingClearID(undefined)
+    }
+    window.addEventListener("keydown", onKey, true)
+    onCleanup(() => window.removeEventListener("keydown", onKey, true))
+  })
+
   function selectAgent(id: string): void {
+    if (configAgentID() === id) return
+    if (configAgentID() !== undefined) {
+      requestLeave({ kind: "agent", id })
+      return
+    }
+    setNotice(undefined)
     setSelectedID(id)
     if (detailRef !== undefined) detailRef.scrollTop = 0
     // 确认条只对当前选中的 Agent 生效，换行等同于取消误触的清除确认。
@@ -104,30 +247,161 @@ export function TeamDashboard(props: TeamDashboardProps) {
 
   function openModel(agent: DashboardAgent): void {
     if (agent.known !== true || agent.mode === "primary") return
+    if (configAgentID() !== undefined) return
     setPendingClearID(undefined)
+    setClearError("")
+    setNotice(undefined)
+    const next = draftForAgent(agent)
+    setDraft(next)
+    setBaselineRef(draftModelRef(next))
     setConfigAgentID(agent.id)
+    setSelectedID(agent.id)
   }
 
   function requestClear(agent: DashboardAgent): void {
-    if (agent.canRestore !== true) return
+    if (agent.canRestore !== true || saving()) return
+    setClearError("")
     setPendingClearID(agent.id)
   }
 
-  function confirmClearNow(): void {
-    const agent = pendingClear()
+  function cancelClear(): void {
     setPendingClearID(undefined)
-    if (agent !== undefined) props.onSave(agent, null)
+    setClearError("")
   }
 
+  async function confirmClearNow(): Promise<void> {
+    const agent = pendingClear()
+    if (agent === undefined || saving()) return
+    setSaving(true)
+    setClearError("")
+    try {
+      const result = await props.onSave(agent, null)
+      if (!result.saved) {
+        setClearError(result.message)
+        return
+      }
+      setPendingClearID(undefined)
+      // 不清编辑器与草稿：基线同步会在没有改动时更新，有未保存改动时保留并提示。
+    } catch (error) {
+      setClearError(`清除失败：${errorMessage(error)}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  function requestLeave(target: LeaveTarget): void {
+    if (leave() !== undefined || saving()) return
+    const agent = configAgent()
+    const value = draft()
+    if (agent === undefined || value === undefined) {
+      applyLeave(target)
+      return
+    }
+    const request = leaveRequest(value, agent, target)
+    if (request === undefined) {
+      applyLeave(target)
+      return
+    }
+    setNotice(undefined)
+    setLeaveError("")
+    setPendingClearID(undefined)
+    setClearError("")
+    setLeave(request)
+  }
+
+  /** 继续编辑：保留草稿，只清理离开等待。 */
+  function stayEditing(): void {
+    setLeave(undefined)
+    setLeaveError("")
+  }
+
+  function discardChanges(): void {
+    if (saving()) return
+    const request = leave()
+    if (request === undefined) return
+    setLeaveError("")
+    setLeave(undefined)
+    applyLeave(request.target)
+  }
+
+  async function saveAndLeave(): Promise<void> {
+    const request = leave()
+    const agent = configAgent()
+    const value = draft()
+    if (request === undefined || agent === undefined || value === undefined || saving()) return
+    if (!canSaveDraft()) {
+      setLeaveError("当前草稿没有可保存的更改，或模型目录不可用。")
+      return
+    }
+    setSaving(true)
+    setLeaveError("")
+    try {
+      const result = await props.onSave(agent, draftModelRef(value)!)
+      const decision = leaveAfterSave(request, leave(), result.saved)
+      if (decision === "fail") {
+        setLeaveError(result.message)
+        return
+      }
+      // 保存过程中关闭确认框：写入已发生，但离开意图作废。
+      if (decision === "stay") {
+        setNotice("模型已保存；离开已取消。")
+        return
+      }
+      setLeave(undefined)
+      applyLeave(request.target)
+    } catch (error) {
+      setLeaveError(`保存失败：${errorMessage(error)}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  /** 目标在刷新后失效时安全回到可用详情，不写入目标。 */
+  function applyLeave(target: LeaveTarget): void {
+    setPendingClearID(undefined)
+    setClearError("")
+    setDraft(undefined)
+    setBaselineRef(undefined)
+    setConfigAgentID(undefined)
+    if (target.kind === "back") return
+    const next = rows().find((agent) => agent.id === target.id)
+    if (next === undefined) {
+      setNotice("目标 Agent 已不在当前团队视图中，已返回详情。")
+      return
+    }
+    // 目标被 Agent 搜索过滤掉时清空搜索，避免随后又被可见首行覆盖。
+    if (!visibleRows().some((agent) => agent.id === next.id)) setQuery("")
+    setSelectedID(next.id)
+    if (detailRef !== undefined) detailRef.scrollTop = 0
+  }
+
+  async function saveDraft(): Promise<void> {
+    const agent = configAgent()
+    const value = draft()
+    if (agent === undefined || value === undefined || saving()) return
+    if (!canSaveDraft()) return
+    setSaving(true)
+    try {
+      await props.onSave(agent, draftModelRef(value)!)
+    } catch (error) {
+      setNotice(`保存失败：${errorMessage(error)}`)
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const targetLabel = (target: LeaveTarget): string =>
+    target.kind === "back"
+      ? "确定退出模型配置？"
+      : `是否切换到 ${rows().find((agent) => agent.id === target.id)?.name ?? target.id}？`
+
   return (
-    <Show
-      when={!props.blocked ? configAgent() : undefined}
-      fallback={
-        <section
-          class="team-dashboard"
-          aria-label="Agent 团队"
-          aria-busy={props.loading || props.busy}
-        >
+    <section
+      ref={(el) => (rootRef = el)}
+      class={`team-dashboard${short() ? " team-dashboard--short" : ""}`}
+      aria-label="Agent 团队"
+      aria-busy={props.loading || props.busy || saving()}
+    >
       <Show when={props.blocked}>
         {(blocked) => (
           <div class="team-blocked">
@@ -169,80 +443,90 @@ export function TeamDashboard(props: TeamDashboardProps) {
               {(data) => (
                 <>
                   <Show when={props.warning}>
-                        {(warning) => (
-                          <Banner tone="warning" title="注意">
-                            <p>{warning()}</p>
-                          </Banner>
-                        )}
-                      </Show>
+                    {(warning) => (
+                      <Banner tone="warning" title="注意">
+                        <p>{warning()}</p>
+                      </Banner>
+                    )}
+                  </Show>
 
-                      <Show when={data().modelError}>
-                        {(error) => (
-                          <Banner tone="warning" title="模型目录不可用">
-                            <p>{error()}</p>
-                            <p>模型名称回退为原始引用；仍然可以清除团队覆盖。</p>
-                            <Show
-                              when={props.onRefresh}
-                              fallback={
-                                <p>连接或宿主状态变化后会自动重新读取模型目录。</p>
-                              }
-                            >
-                              <ui.Button
-                                size="small"
-                                variant="neutral"
-                                onClick={() => props.onRefresh?.()}
-                                disabled={props.loading || props.busy}
-                                busy={props.loading}
-                              >
-                                重新读取模型目录
-                              </ui.Button>
-                            </Show>
-                          </Banner>
-                        )}
-                      </Show>
-
-                      <Show when={settingsVisible()}>
-                        <DefaultAgentRow
-                          ui={ui}
-                          available={data().defaultAgentAvailable}
-                          enabled={data().defaultAgent}
-                          busy={props.busy}
-                          onToggle={props.onDefaultAgent}
-                        />
-                      </Show>
-
-                      <div class="team-search">
-                        <ui.TextInput
-                          class="team-search__input"
-                          label="搜索 Agent"
-                          type="search"
-                          value={query()}
-                          onInput={setQuery}
-                          placeholder="Agent 名称 / 角色 / 模型…"
-                          autofocus
-                        />
-                        <span class="team-note team-search__count" role="status">
-                          <Show
-                            when={props.loading}
-                            fallback={`${visibleRows().length} / ${rows().length} 个 Agent`}
-                          >
-                            <ui.Loader size="small" /> 正在读取…
-                          </Show>
-                        </span>
-                      </div>
-
-                      <div class="team-body">
-                        <AgentList
-                          groups={visibleGroups()}
-                          selectedID={activeID()}
-                          busy={props.busy}
-                          onSelect={selectAgent}
-                        />
-                        <section
-                          class="team-detail"
-                          aria-label="Agent 详情"
-                          ref={(el) => (detailRef = el)}
+                  <Show when={data().modelError}>
+                    {(error) => (
+                      <Banner tone="warning" title="模型目录不可用">
+                        <p>{error()}</p>
+                        <p>模型名称回退为原始引用；仍然可以清除团队覆盖。</p>
+                        <Show
+                          when={props.onRefresh}
+                          fallback={<p>连接或宿主状态变化后会自动重新读取模型目录。</p>}
                         >
+                          <ui.Button
+                            size="small"
+                            variant="neutral"
+                            onClick={() => props.onRefresh?.()}
+                            disabled={props.loading || props.busy}
+                            busy={props.loading}
+                          >
+                            重新读取模型目录
+                          </ui.Button>
+                        </Show>
+                      </Banner>
+                    )}
+                  </Show>
+
+                  <Show when={notice()}>
+                    {(message) => (
+                      <p class="team-notice" role="status">
+                        {message()}
+                      </p>
+                    )}
+                  </Show>
+
+                  <Show when={props.feedback}>
+                    {(feedback) => <FeedbackLine feedback={feedback()} />}
+                  </Show>
+
+                  <DefaultAgentRow
+                    ui={ui}
+                    available={data().defaultAgentAvailable}
+                    enabled={data().defaultAgent}
+                    busy={props.busy}
+                    onToggle={props.onDefaultAgent}
+                  />
+
+                  <div class="team-search">
+                    <SearchBox
+                      value={query()}
+                      label="搜索 Agent"
+                      placeholder="Agent 名称 / 角色 / 模型…"
+                      autofocus
+                      onInput={setQuery}
+                    />
+                    <span class="team-note team-search__count" role="status">
+                      <Show
+                        when={props.loading}
+                        fallback={`${visibleRows().length} / ${rows().length} 个 Agent`}
+                      >
+                        <ui.Loader size="small" /> 正在读取…
+                      </Show>
+                    </span>
+                  </div>
+
+                  <div class="team-split">
+                    <AgentList
+                      groups={visibleGroups()}
+                      selectedID={configAgentID() ?? activeID()}
+                      editingID={configAgentID()}
+                      busy={props.busy}
+                      onSelect={selectAgent}
+                    />
+                    <section
+                      class={`team-detail${editing() === undefined ? "" : " team-detail--editor"}`}
+                      aria-label={editing() === undefined ? "Agent 详情" : "模型配置"}
+                      ref={(el) => (detailRef = el)}
+                    >
+                      <Show
+                        when={editing()}
+                        fallback={
                           <Show
                             when={selected()}
                             fallback={
@@ -258,59 +542,64 @@ export function TeamDashboard(props: TeamDashboardProps) {
                                 {...(data().modelError === undefined
                                   ? {}
                                   : { modelError: data().modelError! })}
+                                confirmingClear={pendingClearID() === agent().id}
+                                clearError={clearError()}
+                                busy={editorBusy()}
+                                onConfigure={() => openModel(agent())}
+                                onRequestClear={() => requestClear(agent())}
+                                onCancelClear={cancelClear}
+                                onConfirmClear={() => void confirmClearNow()}
                               />
                             )}
                           </Show>
-                        </section>
-                      </div>
-
-                      <footer class="team-footer">
-                        <Show when={pendingClear()}>
-                          {(agent) => (
-                            <ClearConfirm
-                              agent={agent()}
-                              busy={props.busy}
-                              onConfirm={confirmClearNow}
-                              onCancel={() => setPendingClearID(undefined)}
-                            />
-                          )}
-                        </Show>
-                        <Show when={props.feedback}>
-                          {(feedback) => <FeedbackLine feedback={feedback()} />}
-                        </Show>
-                        <div class="team-actions">
-                          <ui.Button
-                            size="small"
-                            variant="contrast"
-                            onClick={() => {
-                              const agent = selected()
-                              if (agent !== undefined) openModel(agent)
-                            }}
-                            disabled={
-                              props.busy ||
-                              pendingClear() !== undefined ||
-                              selected()?.canConfigure !== true
-                            }
-                          >
-                            配置模型
-                          </ui.Button>
-                          <ui.Button
-                            size="small"
-                            variant="danger"
-                            onClick={() => {
-                              const agent = selected()
-                              if (agent !== undefined) requestClear(agent)
-                            }}
-                            disabled={
-                              props.busy ||
-                              pendingClear() !== undefined ||
-                              selected()?.canRestore !== true
-                            }
-                          >
-                            恢复原生
-                          </ui.Button>
-                        </div>
-                      </footer>
+                        }
+                      >
+                        {(agent) => (
+                          <Show when={draft()}>
+                            {(value) => (
+                              <TeamModelEditor
+                                agent={agent()}
+                                draft={value()}
+                                models={data().models}
+                                providers={data().providers}
+                                favorites={props.favorites}
+                                {...(data().modelError === undefined
+                                  ? {}
+                                  : { modelError: data().modelError! })}
+                                loading={props.loading}
+                                busy={editorBusy()}
+                                saving={saving()}
+                                canSave={canSaveDraft()}
+                                confirmingClear={pendingClearID() === agent().id}
+                                clearError={clearError()}
+                                {...(props.onRefresh === undefined ? {} : { onRefresh: props.onRefresh })}
+                                onSelectModel={(ref) =>
+                                  setDraft((current) =>
+                                    current === undefined
+                                      ? current
+                                      : selectDraftModel(current, agent(), ref, data().models),
+                                  )
+                                }
+                                onSelectVariant={(variant) =>
+                                  setDraft((current) =>
+                                    current === undefined
+                                      ? current
+                                      : selectDraftVariant(current, variant),
+                                  )
+                                }
+                                onBack={() => requestLeave({ kind: "back" })}
+                                onSave={() => void saveDraft()}
+                                onRequestClear={() => requestClear(agent())}
+                                onCancelClear={cancelClear}
+                                onConfirmClear={() => void confirmClearNow()}
+                                onToggleFavorite={props.onToggleFavorite}
+                              />
+                            )}
+                          </Show>
+                        )}
+                      </Show>
+                    </section>
+                  </div>
                 </>
               )}
             </Show>
@@ -322,32 +611,59 @@ export function TeamDashboard(props: TeamDashboardProps) {
           </div>
         </Show>
       </Show>
-        </section>
-      }
-    >
-      {(agent) => (
-        <Show when={props.data}>
-          {(data) => (
-            <TeamModelPicker
-              agent={agent()}
-              models={data().models}
-              providers={data().providers}
-              favorites={props.favorites}
-              {...(data().modelError === undefined
-                ? {}
-                : { modelError: data().modelError! })}
-              loading={props.loading}
-              busy={props.busy}
-              {...(props.feedback === undefined ? {} : { feedback: props.feedback })}
-              {...(props.onRefresh === undefined ? {} : { onRefresh: props.onRefresh })}
-              onBack={() => setConfigAgentID(undefined)}
-              onSave={(model) => props.onSave(agent(), model)}
-              onToggleFavorite={props.onToggleFavorite}
-            />
-          )}
-        </Show>
-      )}
-    </Show>
+
+      <Show when={leave()}>
+        {(request) => (
+          <div class="team-leave">
+            <div class="team-leave__backdrop" onClick={stayEditing} />
+            <div
+              class="team-leave__panel"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="team-leave-title"
+            >
+              <h3 id="team-leave-title" class="team-leave__title">
+                未保存的模型配置
+              </h3>
+              <p class="team-note">
+                {rows().find((agent) => agent.id === request().from)?.name ?? request().from}
+                {" 有未保存的模型配置。"}
+                {targetLabel(request().target)}
+              </p>
+              <Show when={leaveError()}>
+                {(message) => (
+                  <p class={toneClass("error")} role="alert">
+                    {message()}
+                  </p>
+                )}
+              </Show>
+              <div class="team-actions team-leave__actions">
+                <ui.Button size="small" variant="neutral" onClick={stayEditing} autofocus>
+                  继续编辑
+                </ui.Button>
+                <ui.Button
+                  size="small"
+                  variant="danger"
+                  onClick={discardChanges}
+                  disabled={saving()}
+                >
+                  放弃更改
+                </ui.Button>
+                <ui.Button
+                  size="small"
+                  variant="contrast"
+                  onClick={() => void saveAndLeave()}
+                  disabled={leaveBusy() || !canSaveDraft()}
+                  busy={saving()}
+                >
+                  保存并离开
+                </ui.Button>
+              </div>
+            </div>
+          </div>
+        )}
+      </Show>
+    </section>
   )
 }
 
@@ -393,6 +709,7 @@ function DefaultAgentRow(props: {
 function AgentList(props: {
   readonly groups: readonly DashboardGroup[]
   readonly selectedID: string
+  readonly editingID: string | undefined
   readonly busy: boolean
   readonly onSelect: (id: string) => void
 }) {
@@ -424,35 +741,29 @@ function AgentList(props: {
                           type="button"
                           class="team-agent"
                           aria-pressed={agent.id === props.selectedID}
+                          aria-current={agent.id === props.editingID ? "true" : undefined}
                           onClick={() => props.onSelect(agent.id)}
                           disabled={props.busy}
                         >
                           <span class="team-agent__line">
                             <span class="team-agent__name">{agent.name}</span>
-                            <span class="team-agent__badges">
-                              <Badge text={agent.known ? roleLabel(agent.mode) : "当前不可见"} />
-                              <Badge
-                                text={agent.known ? agent.configTag : "旧覆盖"}
-                                tone={agent.known ? agent.configTone : "warning"}
-                              />
+                            <Show when={agent.source === "team"}>
+                              <span class="team-dot" title="团队覆盖" aria-label="团队覆盖" />
+                            </Show>
+                          </span>
+                          <span class="team-agent__model" title={agent.modelLabel}>
+                            {agent.modelParts.model}
+                          </span>
+                          <Show when={agent.modelParts.provider || agent.modelParts.variant}>
+                            <span class="team-agent__meta">
+                              <Show when={agent.modelParts.provider}>
+                                {(provider) => <span>{provider()}</span>}
+                              </Show>
+                              <Show when={agent.modelParts.variant}>
+                                {(variant) => <span>· {variant()}</span>}
+                              </Show>
                             </span>
-                          </span>
-                          <span
-                            class="team-agent__line team-agent__line--model"
-                            title={agent.modelLabel}
-                          >
-                            <Show when={agent.modelParts.provider}>
-                              {(provider) => (
-                                <span class="team-agent__provider">{provider()}</span>
-                              )}
-                            </Show>
-                            <span class="team-agent__model">{agent.modelParts.model}</span>
-                            <Show when={agent.modelParts.variant}>
-                              {(variant) => (
-                                <span class="team-agent__variant">· {variant()}</span>
-                              )}
-                            </Show>
-                          </span>
+                          </Show>
                         </button>
                       </li>
                     )}
@@ -487,7 +798,15 @@ function AgentDetailBody(props: {
   readonly agent: DashboardAgent
   readonly models: readonly ModelInfo[]
   readonly modelError?: string
+  readonly confirmingClear: boolean
+  readonly clearError: string
+  readonly busy: boolean
+  readonly onConfigure: () => void
+  readonly onRequestClear: () => void
+  readonly onCancelClear: () => void
+  readonly onConfirmClear: () => void
 }) {
+  const ui = usePlugin().ui
   const staleVariant = createMemo(() =>
     props.modelError === undefined ? staleVariantOf(props.agent, props.models) : undefined,
   )
@@ -500,10 +819,11 @@ function AgentDetailBody(props: {
       <header class="team-detail__head">
         <div class="team-detail__text">
           <h2 class="team-detail__title">{props.agent.name}</h2>
-          <p class="team-mono team-faint">{props.agent.id}</p>
+          <p class="team-mono team-faint">
+            {props.agent.id} · {props.agent.known ? roleLabel(props.agent.mode) : "当前不可见"}
+          </p>
         </div>
         <div class="team-detail__badges">
-          <Badge text={props.agent.known ? roleLabel(props.agent.mode) : "当前不可见"} />
           <Badge
             text={props.agent.known ? props.agent.configBadge : "旧覆盖"}
             tone={props.agent.known ? props.agent.configTone : "warning"}
@@ -518,12 +838,18 @@ function AgentDetailBody(props: {
       </Show>
 
       <div class="team-model">
-        <span class="team-model__label">{props.agent.modelLabel}</span>
+        <span class="team-model__label" title={props.agent.modelLabel}>
+          {props.agent.modelLabel}
+        </span>
         <span class="team-note">
           来源：{props.agent.sourceLabel} · 变体：{props.agent.variantLabel}
         </span>
-        <Show when={props.agent.effectiveModel}>
-          {(ref) => <span class="team-mono team-faint">{ref()}</span>}
+        <Show when={props.agent.modelRefLabel}>
+          {(ref) => (
+            <span class="team-mono team-faint" title={ref()}>
+              {ref()}
+            </span>
+          )}
         </Show>
         <Show when={props.agent.source === "team" && props.agent.known}>
           <span class="team-note">
@@ -535,6 +861,11 @@ function AgentDetailBody(props: {
         <Show when={props.agent.mode === "primary"}>
           <span class="team-note">
             主代理模型由 OpenCode 会话选择，团队策略只覆盖子代理；此处只读。
+          </span>
+        </Show>
+        <Show when={props.agent.mode === "primary" && props.agent.canRestore}>
+          <span class="team-note">
+            该 Agent 存在团队覆盖；主代理在 Desktop 中只读，可在 TUI 的 /team 面板中清除。
           </span>
         </Show>
         <Show when={missingModel()}>
@@ -550,6 +881,39 @@ function AgentDetailBody(props: {
             </span>
           )}
         </Show>
+
+        <div class="team-actions team-model__actions">
+          <Show when={props.agent.canConfigure}>
+            <ui.Button
+              size="small"
+              variant="contrast"
+              onClick={props.onConfigure}
+              disabled={props.busy || props.confirmingClear}
+            >
+              配置模型
+            </ui.Button>
+          </Show>
+          <Show when={props.agent.canRestore && props.agent.mode !== "primary"}>
+            <ui.Button
+              size="small"
+              variant="ghost-muted"
+              onClick={props.onRequestClear}
+              disabled={props.busy || props.confirmingClear}
+            >
+              恢复原生
+            </ui.Button>
+          </Show>
+        </div>
+
+        <Show when={props.confirmingClear}>
+          <ClearConfirm
+            agent={props.agent}
+            busy={props.busy}
+            error={props.clearError}
+            onConfirm={props.onConfirmClear}
+            onCancel={props.onCancelClear}
+          />
+        </Show>
       </div>
 
       <section class="team-section" aria-label="角色职责">
@@ -557,58 +921,72 @@ function AgentDetailBody(props: {
         <p class="team-note">{props.agent.description ?? "宿主未提供角色说明。"}</p>
       </section>
 
-      <section class="team-section" aria-label="权限摘要">
-        <h3 class="team-section__title">权限摘要</h3>
-        <p class="team-note">
-          允许 <span class={toneClass("neutral")}>{props.agent.permissions.allow}</span> · 询问{" "}
-          <span class={toneClass("warning")}>{props.agent.permissions.ask}</span> · 拒绝{" "}
-          <span class={toneClass("error")}>{props.agent.permissions.deny}</span>（共{" "}
-          {props.agent.permissions.total} 条生效规则）
-        </p>
-        <p class="team-note">
-          默认规则：
-          {props.agent.permissions.defaultEffect === undefined
-            ? "未设置（宿主按 ask 处理）"
-            : `*/* ${effectLabel(props.agent.permissions.defaultEffect)}`}
-        </p>
-        <Show when={props.agent.permissions.highlights.length > 0}>
-          <ul class="team-permission-list">
-            <For each={props.agent.permissions.highlights}>
-              {(rule) => (
-                <li class="team-permission">
-                  <span class={`team-permission__effect ${toneClass(effectTone(rule.effect))}`}>
-                    {effectLabel(rule.effect)}
-                  </span>
-                  <span>
-                    {rule.action} {rule.resource}
-                  </span>
-                </li>
-              )}
-            </For>
-          </ul>
-        </Show>
-        <p class="team-note">
-          规则效果摘要，不是权限沙箱；Shell 仍可能写文件。需要硬限制时请配置 Agent 权限。
-        </p>
-      </section>
+      <details class="team-fold" aria-label="权限摘要">
+        <summary class="team-fold__summary">
+          权限摘要
+          <span class="team-note">
+            允许 {props.agent.permissions.allow} · 询问 {props.agent.permissions.ask} · 拒绝{" "}
+            {props.agent.permissions.deny}
+          </span>
+        </summary>
+        <div class="team-fold__body">
+          <p class="team-note">
+            允许 <span class={toneClass("neutral")}>{props.agent.permissions.allow}</span> · 询问{" "}
+            <span class={toneClass("warning")}>{props.agent.permissions.ask}</span> · 拒绝{" "}
+            <span class={toneClass("error")}>{props.agent.permissions.deny}</span>（共{" "}
+            {props.agent.permissions.total} 条生效规则）
+          </p>
+          <p class="team-note">
+            默认规则：
+            {props.agent.permissions.defaultEffect === undefined
+              ? "未设置（宿主按 ask 处理）"
+              : `*/* ${effectLabel(props.agent.permissions.defaultEffect)}`}
+          </p>
+          <Show when={props.agent.permissions.highlights.length > 0}>
+            <ul class="team-permission-list">
+              <For each={props.agent.permissions.highlights}>
+                {(rule) => (
+                  <li class="team-permission">
+                    <span class={`team-permission__effect ${toneClass(effectTone(rule.effect))}`}>
+                      {effectLabel(rule.effect)}
+                    </span>
+                    <span>
+                      {rule.action} {rule.resource}
+                    </span>
+                  </li>
+                )}
+              </For>
+            </ul>
+          </Show>
+          <p class="team-note">
+            规则效果摘要，不是权限沙箱；Shell 仍可能写文件。需要硬限制时请配置 Agent 权限。
+          </p>
+        </div>
+      </details>
 
-      <section class="team-section" aria-label="System Prompt">
-        <h3 class="team-section__title">
-          System Prompt <span class="team-faint">（只读）</span>
-        </h3>
-        <Show
-          when={props.agent.prompt.available}
-          fallback={
-            <p class="team-tone--warning" role="status">
-              {props.agent.prompt.reason}
-            </p>
-          }
-        >
-          <pre class="team-prompt" tabindex="0" aria-label={`${props.agent.name} 的 System Prompt`}>
-            {props.agent.prompt.text}
-          </pre>
-        </Show>
-      </section>
+      <details class="team-fold" aria-label="System Prompt">
+        <summary class="team-fold__summary">
+          System Prompt <span class="team-faint">只读</span>
+        </summary>
+        <div class="team-fold__body">
+          <Show
+            when={props.agent.prompt.available}
+            fallback={
+              <p class="team-tone--warning" role="status">
+                {props.agent.prompt.reason}
+              </p>
+            }
+          >
+            <pre
+              class="team-prompt"
+              tabindex="0"
+              aria-label={`${props.agent.name} 的 System Prompt`}
+            >
+              {props.agent.prompt.text}
+            </pre>
+          </Show>
+        </div>
+      </details>
     </>
   )
 }

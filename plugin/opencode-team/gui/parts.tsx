@@ -1,11 +1,62 @@
 /** @jsxImportSource solid-js */
 import { usePlugin } from "@opencode/plugin/gui"
-import type { JSX } from "solid-js"
+import { Show, type JSX } from "solid-js"
 
 import type { DashboardAgent, Feedback, PermissionEffect, Tone } from "../view/model.ts"
 
 export function toneClass(tone: Tone): string {
   return `team-tone--${tone}`
+}
+
+export function SearchBox(props: {
+  readonly value: string
+  readonly label: string
+  readonly placeholder: string
+  readonly disabled?: boolean
+  readonly autofocus?: boolean
+  readonly onInput: (value: string) => void
+}) {
+  const ui = usePlugin().ui
+  let box: HTMLDivElement | undefined
+  const focus = () => box?.querySelector("input")?.focus()
+  return (
+    <div
+      class="team-searchbox"
+      ref={(el) => (box = el)}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || props.value === "") return
+        event.preventDefault()
+        event.stopPropagation()
+        props.onInput("")
+        focus()
+      }}
+    >
+      <ui.TextInput
+        class="team-searchbox__input"
+        label={props.label}
+        type="search"
+        value={props.value}
+        onInput={props.onInput}
+        placeholder={props.placeholder}
+        disabled={props.disabled}
+        autofocus={props.autofocus}
+      />
+      <Show when={props.value !== ""}>
+        <button
+          type="button"
+          class="team-searchbox__clear"
+          aria-label="清空搜索"
+          title="清空搜索"
+          onClick={() => {
+            props.onInput("")
+            focus()
+          }}
+        >
+          ×
+        </button>
+      </Show>
+    </div>
+  )
 }
 
 export function badgeClass(tone: Tone): string {
@@ -86,6 +137,7 @@ export function restoreMessage(agent: DashboardAgent): string {
 export function ClearConfirm(props: {
   readonly agent: DashboardAgent
   readonly busy: boolean
+  readonly error?: string
   readonly onConfirm: () => void
   readonly onCancel: () => void
 }) {
@@ -93,6 +145,13 @@ export function ClearConfirm(props: {
   return (
     <div class="team-confirm" role="alert" aria-live="assertive">
       <p>{restoreMessage(props.agent)}</p>
+      <Show when={props.error}>
+        {(message) => (
+          <p class="team-tone--error" role="alert">
+            {message()}
+          </p>
+        )}
+      </Show>
       <div class="team-actions">
         <ui.Button
           variant="danger"
