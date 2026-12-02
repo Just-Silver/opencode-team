@@ -7,6 +7,19 @@
 
 ## [Unreleased]
 
+## [0.2.5] - 2026-12-02
+
+### Added
+
+- 在 OpenCode Desktop 增加原生 Team 面板，可从会话标题行的团队图标或右侧「+」打开，
+  可查看生效的 Agent 定义、管理模型与 Variant 覆盖，
+  以及切换新会话的默认主代理。模型策略、默认主代理与模型收藏都与 TUI 共用。
+
+### Changed
+
+- 模型收藏并入团队策略 `team-policy` 的 `favorites`，TUI 与 Desktop 读写同一份；不再使用 TUI
+  本地存储 `team-favorites`，旧收藏文件不会被读取。
+
 ## [0.2.5-beta.1] - 2026-12-02
 
 ### Changed
