@@ -921,8 +921,9 @@ function AgentDetailBody(props: {
         <p class="team-note">{props.agent.description ?? "宿主未提供角色说明。"}</p>
       </section>
 
-      <details class="team-fold" aria-label="权限摘要">
+      <details class="team-fold" aria-label="权限摘要" open>
         <summary class="team-fold__summary">
+          <span class="team-fold__arrow" aria-hidden="true"></span>
           权限摘要
           <span class="team-note">
             允许 {props.agent.permissions.allow} · 询问 {props.agent.permissions.ask} · 拒绝{" "}
@@ -964,8 +965,9 @@ function AgentDetailBody(props: {
         </div>
       </details>
 
-      <details class="team-fold" aria-label="System Prompt">
+      <details class="team-fold" aria-label="System Prompt" open>
         <summary class="team-fold__summary">
+          <span class="team-fold__arrow" aria-hidden="true"></span>
           System Prompt <span class="team-faint">只读</span>
         </summary>
         <div class="team-fold__body">

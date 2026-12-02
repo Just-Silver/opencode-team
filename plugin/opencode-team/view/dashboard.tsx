@@ -14,6 +14,7 @@ import {
 
 import {
   buildDashboardGroups,
+  clipText,
   feedbackDismissMs,
   filterDashboardGroups,
   fitModelParts,
@@ -748,64 +749,96 @@ function ListPane(props: {
                 <For each={group.agents}>
                   {(agent) => {
                     const active = () => agent.id === props.selectedID
-                    const parts = () => fitModelParts(agent.modelParts, props.modelLineWidth)
+                    // 名称、供应商、模型各占一行；没有供应商时省略中间行。
+                    const parts = () =>
+                      fitModelParts(
+                        {
+                          model: agent.modelParts.model,
+                          ...(agent.modelParts.variant === undefined
+                            ? {}
+                            : { variant: agent.modelParts.variant }),
+                        },
+                        props.modelLineWidth,
+                      )
+                    const provider = () => {
+                      const value = agent.modelParts.provider
+                      return value === undefined ? undefined : clipText(value, props.modelLineWidth)
+                    }
                     return (
                       <box
-                        flexDirection="column"
-                        paddingLeft={1}
+                        flexDirection="row"
                         paddingRight={1}
                         backgroundColor={rowBackground(props.theme, active())}
                         onMouseUp={() => props.onSelect(agent.id)}
                         ref={(node: Renderable) => props.onRef(agent.id, node)}
                       >
-                        <box flexDirection="row" gap={1}>
-                          <text flexShrink={0} fg={rowMarker(props.theme, active())}>
-                            {active() ? "|" : " "}
+                        <box width={1} flexDirection="column">
+                          <text fg={rowMarker(props.theme, active())}>
+                            {active() ? "│" : " "}
                           </text>
-                          <text
-                            flexGrow={1}
-                            overflow="hidden"
-                            wrapMode="none"
-                            fg={rowForeground(props.theme)}
-                            attributes={active() ? TextAttributes.BOLD : undefined}
-                          >
-                            {agent.name}
-                          </text>
-                          <text
-                            flexShrink={0}
-                            fg={toneColor(props.theme, agent.configTone)}
-                          >
-                            {agent.configTag}
-                          </text>
-                        </box>
-                        <Show when={!props.compact}>
-                          <box flexDirection="row" gap={1} paddingLeft={2}>
-                            <Show when={parts().provider !== undefined}>
-                              <text flexShrink={0} fg={rowSecondary(props.theme, active())}>
-                                {parts().provider}
-                              </text>
-                              <text flexShrink={0} fg={props.theme.text.faint}>
-                                ·
+                          <Show when={!props.compact}>
+                            <Show when={provider()}>
+                              <text fg={rowMarker(props.theme, active())}>
+                                {active() ? "│" : " "}
                               </text>
                             </Show>
+                            <text fg={rowMarker(props.theme, active())}>
+                              {active() ? "│" : " "}
+                            </text>
+                          </Show>
+                        </box>
+                        <box flexGrow={1} minWidth={0} flexDirection="column">
+                          <box flexDirection="row" gap={1} paddingLeft={1}>
                             <text
                               flexGrow={1}
                               overflow="hidden"
                               wrapMode="none"
-                              fg={rowSecondary(props.theme, active())}
+                              fg={rowForeground(props.theme)}
+                              attributes={active() ? TextAttributes.BOLD : undefined}
                             >
-                              {parts().model}
+                              {agent.name}
                             </text>
-                            <Show when={parts().variant !== undefined}>
-                              <text flexShrink={0} fg={props.theme.text.faint}>
-                                ·
-                              </text>
-                              <text flexShrink={0} fg={rowSecondary(props.theme, active())}>
-                                {parts().variant}
-                              </text>
-                            </Show>
+                            <text
+                              flexShrink={0}
+                              fg={toneColor(props.theme, agent.configTone)}
+                            >
+                              {agent.configTag}
+                            </text>
                           </box>
-                        </Show>
+                          <Show when={!props.compact}>
+                            <Show when={provider()}>
+                              {(value) => (
+                                <box paddingLeft={1}>
+                                  <text
+                                    overflow="hidden"
+                                    wrapMode="none"
+                                    fg={rowSecondary(props.theme, active())}
+                                  >
+                                    {value()}
+                                  </text>
+                                </box>
+                              )}
+                            </Show>
+                            <box flexDirection="row" gap={1} paddingLeft={1}>
+                              <text
+                                flexGrow={1}
+                                overflow="hidden"
+                                wrapMode="none"
+                                fg={rowSecondary(props.theme, active())}
+                              >
+                                {parts().model}
+                              </text>
+                              <Show when={parts().variant !== undefined}>
+                                <text flexShrink={0} fg={props.theme.text.faint}>
+                                  ·
+                                </text>
+                                <text flexShrink={0} fg={rowSecondary(props.theme, active())}>
+                                  {parts().variant}
+                                </text>
+                              </Show>
+                            </box>
+                          </Show>
+                        </box>
                       </box>
                     )
                   }}

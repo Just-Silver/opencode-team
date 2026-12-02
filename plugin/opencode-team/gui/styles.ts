@@ -550,12 +550,31 @@ export const teamStyles = String.raw`
 
 .team-fold__summary {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: calc(var(--spacing) * 2);
   padding: calc(var(--spacing) * 2) 0;
   cursor: pointer;
   color: var(--text-strong);
   font-weight: var(--font-weight-medium);
+  list-style: none;
+}
+
+.team-fold__summary::-webkit-details-marker {
+  display: none;
+}
+
+.team-fold__arrow {
+  flex: none;
+  width: 1em;
+  color: var(--text-weak);
+}
+
+.team-fold__arrow::before {
+  content: "▸";
+}
+
+.team-fold[open] .team-fold__arrow::before {
+  content: "▾";
 }
 
 .team-fold__summary .team-note {
@@ -568,6 +587,7 @@ export const teamStyles = String.raw`
   flex-direction: column;
   gap: calc(var(--spacing) * 1);
   padding-bottom: calc(var(--spacing) * 2);
+  padding-inline-start: calc(1em + var(--spacing) * 2);
 }
 
 .team-permission-list {
@@ -1038,7 +1058,8 @@ export const teamStyles = String.raw`
 @container (max-width: 560px) {
   .team-split {
     grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: minmax(0, 120px) minmax(0, 1fr);
+    grid-template-rows: minmax(160px, 40%) minmax(0, 1fr);
+    grid-template-rows: minmax(160px, min(40%, 360px)) minmax(0, 1fr);
   }
 
   .team-list {
