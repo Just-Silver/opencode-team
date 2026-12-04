@@ -128,6 +128,8 @@ npm 不应再装一份副本。发版后装到空目录，确认 `node_modules` 
 - 不复用已发布或已撤回的版本号；`0.0.0-stage` 这类占位版本不影响安装。
 - 版本已存在于 registry 时工作流直接失败，不会建 tag 或 GitHub Release；如果 npm 已发布但 tag/Release
   缺失，需要手动补建。
+- 若发布报签名透明日志 `TLOG_CREATE_ENTRY_ERROR`（409），先查 registry。确认目标版本仍不存在后，
+  可用同一提交、同一版本重新运行 Release，保留 Trusted Publishing 和来源证明；不要改用无签名发布。
 - 不要用 `npm publish --dry-run` 做预检，它会因版本已存在而失败；用 `npm pack --dry-run`。
 - 正式版只能手动 dispatch，不能靠推正式 tag 发布。
 
