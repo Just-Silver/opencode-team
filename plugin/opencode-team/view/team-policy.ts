@@ -133,6 +133,26 @@ export function teamPolicy(
       }
     },
 
+    async saveBatch(agents: readonly DashboardAgent[], model: string): Promise<ModelSelectionResult> {
+      if (agents.length === 0 || agents.some(agent => !agent.canConfigure)) {
+        return { saved: false, tone: "warning", message: "请选择仍可配置的子代理后再应用。" }
+      }
+      const agentIDs = [...new Set(agents.map(agent => agent.id))]
+      try {
+        const parsed = parseModelRef(model)
+        if (parsed === undefined) throw new Error(`模型引用无效：${model}`)
+        const expected = formatModelRef(parsed)
+        const result = policyReply(await rpc().setAgentModels({ agentIDs, model: expected }, options))
+        if (result.conflict !== undefined) throw new Error(conflictMessage(result))
+        if (!result.ok || !result.supported) throw new Error(summarize(result))
+        const models = modelsFrom(result)
+        if (!agentIDs.every(id => Object.hasOwn(models, id) && models[id] === expected)) invalidReply()
+        return { saved: true, tone: "success", message: `已将 ${agentIDs.length} 个子代理的模型设为 ${expected}`, models }
+      } catch (error) {
+        return { saved: false, tone: "error", message: `批量保存模型失败：${rpcError(error)}` }
+      }
+    },
+
     async setFavorite(model: string, favorite: boolean): Promise<ModelSelectionResult> {
       const parsed = parseModelRef(model)
       if (parsed === undefined) {

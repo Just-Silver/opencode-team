@@ -13,6 +13,7 @@ import {
   setDefaultAgent,
   setModelFavorite,
 } from "./team.ts"
+import { teamPolicy } from "./team-policy.ts"
 
 // A second /team while a model picker is open replaces the first flow; the old continuation
 // must not reopen its dashboard on top of the newer one.
@@ -62,6 +63,11 @@ export async function configureTeam(ctx: Plugin.Context): Promise<void> {
           clearDialog={() => ctx.ui.dialog.clear()}
           saveModel={async (agent: DashboardAgent, model: string | null) => {
             const saved = await saveAgentModel(ctx, location, agent, model)
+            if (saved.saved && saved.models !== undefined) overrides = saved.models
+            return saved
+          }}
+          saveBatch={async (agents, model) => {
+            const saved = await teamPolicy(() => ctx.client, location).saveBatch(agents, model)
             if (saved.saved && saved.models !== undefined) overrides = saved.models
             return saved
           }}

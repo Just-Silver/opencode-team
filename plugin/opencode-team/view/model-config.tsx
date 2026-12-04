@@ -18,6 +18,13 @@ import {
 } from "solid-js"
 
 import {
+  batchTargets,
+  canApplyBatch,
+  toggleBatchTarget,
+  toggleVisibleBatchTargets,
+} from "./batch-model.ts"
+import { BatchCard, BatchTargetList } from "./batch-config.tsx"
+import {
   buildModelRef,
   clipModelName,
   clipText,
@@ -69,8 +76,16 @@ interface VariantOption {
   readonly label: string
 }
 
+export interface BatchModelConfig {
+  readonly agents: readonly DashboardAgent[]
+  readonly saveBatch: (
+    agents: readonly DashboardAgent[],
+    model: string,
+  ) => Promise<ModelSelectionResult>
+}
+
 export interface ModelConfigProps {
-  readonly agent: DashboardAgent
+  readonly agent?: DashboardAgent
   readonly models: readonly ModelInfo[]
   readonly providers: readonly ProviderInfo[]
   readonly currentOverride?: string
@@ -81,8 +96,9 @@ export interface ModelConfigProps {
   readonly layer: (factory: () => KeymapLayer) => void
   readonly feedback?: Feedback
   readonly onClose: () => void
-  readonly onSave: (model: string) => Promise<ModelSelectionResult>
-  readonly onRestore: () => Promise<ModelSelectionResult>
+  readonly onSave?: (model: string) => Promise<ModelSelectionResult>
+  readonly onRestore?: () => Promise<ModelSelectionResult>
+  readonly batch?: BatchModelConfig
   readonly notify: (feedback: Feedback) => void
 }
 
@@ -90,9 +106,11 @@ export function ModelConfigView(props: ModelConfigProps) {
   const theme = () => props.theme.surface("dialog")
   const dimensions = useTerminalDimensions()
   const layout = createMemo(() => modelConfigLayoutFor(dimensions().width, dimensions().height))
+  const isBatch = () => props.batch !== undefined
 
   const current = createMemo(() => {
-    const ref = props.currentOverride ?? props.agent.hostModel
+    if (isBatch()) return undefined
+    const ref = props.currentOverride ?? props.agent?.hostModel
     if (ref === undefined) return undefined
     const parsed = parseModelRef(ref)
     if (parsed === undefined) return undefined
@@ -139,6 +157,12 @@ export function ModelConfigView(props: ModelConfigProps) {
   const [action, setAction] = createSignal<"save" | "restore">("save")
   const [searchFocused, setSearchFocused] = createSignal(true)
   const [pendingRestore, setPendingRestore] = createSignal(false)
+  const [stage, setStage] = createSignal<"model" | "targets">("model")
+  const [targetQuery, setTargetQuery] = createSignal("")
+  const [selectedTargets, setSelectedTargets] = createSignal<ReadonlySet<string>>(new Set())
+  const [targetCursor, setTargetCursor] = createSignal(0)
+  const [targetSearchFocused, setTargetSearchFocused] = createSignal(false)
+  const [pendingApply, setPendingApply] = createSignal(false)
   let disposed = false
 
   const groups = createMemo(() =>
@@ -177,6 +201,17 @@ export function ModelConfigView(props: ModelConfigProps) {
     return variant() === undefined ? `${model.name} · 默认` : `${model.name} · ${variant()}`
   }
 
+  const batchAgents = () => props.batch?.agents ?? []
+  const visibleTargets = createMemo(() => batchTargets(batchAgents(), targetQuery()))
+  const targetAgent = () => visibleTargets()[targetCursor()]
+  const selectedBatchAgents = () =>
+    batchAgents().filter((agent) => selectedTargets().has(agent.id))
+  const batchReady = () => canApplyBatch(batchAgents(), selectedTargets())
+  const allVisibleTargetsSelected = () => {
+    const list = visibleTargets()
+    return list.length > 0 && list.every((agent) => selectedTargets().has(agent.id))
+  }
+
   const listWidth = () =>
     layout().split
       ? layout().contentWidth - 1 - layout().variantWidth
@@ -185,11 +220,15 @@ export function ModelConfigView(props: ModelConfigProps) {
 
   let modelScroll: ScrollBoxRenderable | undefined
   let variantScroll: ScrollBoxRenderable | undefined
+  let targetScroll: ScrollBoxRenderable | undefined
   let searchInput: InputRenderable | undefined
+  let targetSearchInput: InputRenderable | undefined
   let focusTimer: ReturnType<typeof setTimeout> | undefined
   let scrollTimer: ReturnType<typeof setTimeout> | undefined
+  let targetScrollTimer: ReturnType<typeof setTimeout> | undefined
   const modelNodes = new Map<string, Renderable>()
   const variantNodes = new Map<number, Renderable>()
+  const targetNodes = new Map<string, Renderable>()
 
   createEffect(() => {
     const list = flatModels()
@@ -229,6 +268,12 @@ export function ModelConfigView(props: ModelConfigProps) {
   )
   createEffect(on(query, () => ensureModelVisible(selectedRef())))
   createEffect(on(variantCursor, (index) => ensureVariantVisible(index)))
+  createEffect(
+    on(visibleTargets, (list) => {
+      if (targetCursor() >= list.length) setTargetCursor(0)
+    }),
+  )
+  createEffect(on(targetCursor, (index) => ensureTargetVisible(index)))
   // 收藏切换会把选中行移到 FAVORITES 或移回 Provider 组；选中项没变，但位置可能已在视口外。
   createEffect(
     on(
@@ -250,10 +295,12 @@ export function ModelConfigView(props: ModelConfigProps) {
     disposed = true
     if (focusTimer !== undefined) clearTimeout(focusTimer)
     if (scrollTimer !== undefined) clearTimeout(scrollTimer)
+    if (targetScrollTimer !== undefined) clearTimeout(targetScrollTimer)
   })
 
   /** 搜索框始终保持焦点，输入即过滤，与 /model 一致；确认恢复时临时失焦。 */
   function focusSearchInput(): void {
+    if (stage() !== "model") return
     if (searchInput === undefined || searchInput.isDestroyed) return
     searchInput.focus()
     searchInput.cursorOffset = searchInput.value.length
@@ -270,12 +317,62 @@ export function ModelConfigView(props: ModelConfigProps) {
     focusTimer = setTimeout(focusSearchInput, 1)
   }
 
+  function focusTargetSearchInput(): void {
+    if (stage() !== "targets") return
+    if (targetSearchInput === undefined || targetSearchInput.isDestroyed) return
+    targetSearchInput.focus()
+    targetSearchInput.cursorOffset = targetSearchInput.value.length
+    setTargetSearchFocused(true)
+  }
+
+  function blurTargetSearchInput(): void {
+    if (targetSearchInput !== undefined && !targetSearchInput.isDestroyed) {
+      targetSearchInput.blur()
+    }
+    setTargetSearchFocused(false)
+  }
+
+  function cycleTargetFocus(): void {
+    if (targetSearchFocused()) blurTargetSearchInput()
+    else focusTargetSearchInput()
+  }
+
   function ensureModelVisible(ref: string): void {
     ensureVisible(modelScroll, () => modelNodes.get(ref))
   }
 
   function ensureVariantVisible(index: number): void {
     ensureVisible(variantScroll, () => variantNodes.get(index))
+  }
+
+  // 目标列表会随搜索重建行节点，同样需要在定时器触发时惰性取当前节点。
+  function ensureTargetVisible(index: number): void {
+    if (targetScroll === undefined || targetScroll.isDestroyed) return
+    if (targetScrollTimer !== undefined) clearTimeout(targetScrollTimer)
+    const attempt = (retries: number): void => {
+      targetScrollTimer = setTimeout(
+        () => {
+          if (targetScroll === undefined || targetScroll.isDestroyed) return
+          if (targetScroll.height <= 0) {
+            if (retries > 0) attempt(retries - 1)
+            return
+          }
+          const agent = visibleTargets()[index]
+          const node = agent === undefined ? undefined : targetNodes.get(agent.id)
+          if (node === undefined || node.isDestroyed) {
+            if (retries > 0) attempt(retries - 1)
+            return
+          }
+          const top = node.y - targetScroll.y
+          if (top < 0) targetScroll.scrollBy(top - 1)
+          else if (top + node.height > targetScroll.height) {
+            targetScroll.scrollBy(top + node.height - targetScroll.height + 1)
+          }
+        },
+        retries === VISIBLE_RETRIES ? 0 : 16,
+      )
+    }
+    attempt(VISIBLE_RETRIES)
   }
 
   // 分组重算会销毁并重建行节点，调用时捕获的 node 到定时器触发时已失效；必须惰性查找。
@@ -347,6 +444,127 @@ export function ModelConfigView(props: ModelConfigProps) {
     selectModel(modelRefOf(list[next]!))
   }
 
+  function moveTarget(delta: number): void {
+    const list = visibleTargets()
+    if (list.length === 0) return
+    const currentID = targetAgent()?.id
+    const index = list.findIndex((agent) => agent.id === currentID)
+    const next = index < 0 ? 0 : (index + delta + list.length) % list.length
+    setTargetCursor(next)
+  }
+
+  function toggleTarget(id: string): void {
+    if (saving() || pendingApply()) return
+    setSelectedTargets((selected) => toggleBatchTarget(selected, id))
+    setSaveFailed(false)
+    setPendingApply(false)
+  }
+
+  function toggleCurrentTarget(): void {
+    const target = targetAgent()
+    if (target === undefined) {
+      props.notify({ tone: "info", message: "当前列表没有可勾选的子代理。" })
+      return
+    }
+    toggleTarget(target.id)
+  }
+
+  function toggleAllVisibleTargets(): void {
+    if (saving() || pendingApply()) return
+    const list = visibleTargets()
+    if (list.length === 0) {
+      props.notify({ tone: "info", message: "当前列表没有可勾选的子代理。" })
+      return
+    }
+    const wasAll = allVisibleTargetsSelected()
+    setSelectedTargets((selected) => toggleVisibleBatchTargets(selected, list))
+    setSaveFailed(false)
+    setPendingApply(false)
+    props.notify({
+      tone: "info",
+      message: wasAll ? "已取消当前列表的勾选。" : `已勾选当前列表的 ${list.length} 个子代理。`,
+    })
+  }
+
+  function goTargets(): void {
+    if (props.batch === undefined) return
+    if (selectedModel() === undefined) {
+      props.notify({
+        tone: "warning",
+        message: query().trim() !== "" ? "没有匹配的模型，无法继续。" : "请选择一个模型。",
+      })
+      return
+    }
+    setStage("targets")
+    setPendingApply(false)
+    setSaveFailed(false)
+    setTargetCursor(0)
+    blurSearchInput()
+    blurTargetSearchInput()
+  }
+
+  function backToModel(): void {
+    setStage("model")
+    setPendingApply(false)
+    blurTargetSearchInput()
+    scheduleFocusSearch()
+  }
+
+  function confirmTargets(): void {
+    if (saving() || pendingApply()) return
+    if (!batchReady()) {
+      props.notify({ tone: "warning", message: "请选择至少一个可配置子代理。" })
+      return
+    }
+    blurTargetSearchInput()
+    setSaveFailed(false)
+    setPendingApply(true)
+    if (targetScroll !== undefined && !targetScroll.isDestroyed) targetScroll.scrollTo(0)
+  }
+
+  async function applyBatch(): Promise<void> {
+    const batch = props.batch
+    if (batch === undefined || saving()) return
+    if (!batchReady()) {
+      setPendingApply(false)
+      props.notify({ tone: "warning", message: "请选择至少一个可配置子代理。" })
+      return
+    }
+    const model = selectedModel()
+    if (model === undefined) {
+      setPendingApply(false)
+      props.notify({ tone: "warning", message: "请选择一个模型。" })
+      return
+    }
+    const targets = selectedBatchAgents()
+    setPendingApply(false)
+    setSaving(true)
+    setSaveFailed(false)
+    props.notify({ tone: "info", message: "正在批量保存模型配置…" })
+    try {
+      const result = await batch.saveBatch(targets, buildModelRef(selectedRef(), variant()))
+      if (disposed) return
+      setSaving(false)
+      if (result.saved) {
+        setSaveFailed(false)
+        props.notify({ tone: result.tone, message: result.message })
+        props.onClose()
+        return
+      }
+      // 失败时保留模型草稿和目标勾选，停在确认步骤外让用户重试。
+      setSaveFailed(true)
+      props.notify({ tone: result.tone, message: result.message })
+    } catch (error) {
+      if (disposed) return
+      setSaving(false)
+      setSaveFailed(true)
+      props.notify({
+        tone: "error",
+        message: `批量保存模型失败：${error instanceof Error ? error.message : String(error)}`,
+      })
+    }
+  }
+
   function setVariantAt(index: number): void {
     const rows = variantRows()
     const row = rows[index]
@@ -370,6 +588,10 @@ export function ModelConfigView(props: ModelConfigProps) {
   }
 
   function first(): void {
+    if (stage() === "targets") {
+      if (visibleTargets().length > 0) setTargetCursor(0)
+      return
+    }
     if (focus() === "variants" && variants().length > 0) setVariantAt(0)
     else {
       const list = flatModels()
@@ -378,6 +600,10 @@ export function ModelConfigView(props: ModelConfigProps) {
   }
 
   function last(): void {
+    if (stage() === "targets") {
+      if (visibleTargets().length > 0) setTargetCursor(visibleTargets().length - 1)
+      return
+    }
     if (focus() === "variants" && variants().length > 0) setVariantAt(variantRows().length - 1)
     else {
       const list = flatModels()
@@ -386,6 +612,11 @@ export function ModelConfigView(props: ModelConfigProps) {
   }
 
   function page(delta: number): void {
+    if (stage() === "targets") {
+      const scroll = targetScroll
+      if (scroll !== undefined && !scroll.isDestroyed) scroll.scrollBy(delta * 10)
+      return
+    }
     if (focus() === "variants" && variants().length > 0) {
       const scroll = variantScroll
       if (scroll !== undefined && !scroll.isDestroyed) scroll.scrollBy(delta * 5)
@@ -396,6 +627,11 @@ export function ModelConfigView(props: ModelConfigProps) {
   }
 
   function enter(): void {
+    if (stage() === "targets") {
+      if (pendingApply()) void applyBatch()
+      else confirmTargets()
+      return
+    }
     if (pendingRestore()) {
       void restore()
       return
@@ -410,6 +646,10 @@ export function ModelConfigView(props: ModelConfigProps) {
 
   async function save(): Promise<void> {
     if (saving() || pendingRestore()) return
+    if (props.batch !== undefined) {
+      goTargets()
+      return
+    }
     const model = selectedModel()
     if (model === undefined) {
       props.notify({
@@ -418,13 +658,15 @@ export function ModelConfigView(props: ModelConfigProps) {
       })
       return
     }
+    const onSave = props.onSave
+    if (onSave === undefined) return
     setSaving(true)
     setSaveFailed(false)
     setAction("save")
     props.notify({ tone: "info", message: "正在保存模型配置…" })
     blurSearchInput()
     try {
-      const result = await props.onSave(buildModelRef(selectedRef(), variant()))
+      const result = await onSave(buildModelRef(selectedRef(), variant()))
       if (disposed) return
       setSaving(false)
       if (result.saved) {
@@ -449,11 +691,11 @@ export function ModelConfigView(props: ModelConfigProps) {
   }
 
   function requestRestore(): void {
-    if (saving() || pendingRestore()) return
+    if (props.batch !== undefined || saving() || pendingRestore()) return
     if (props.currentOverride === undefined) {
       props.notify({
         tone: "info",
-        message: `${props.agent.name} 没有团队模型覆盖，无需恢复。`,
+        message: `${props.agent?.name ?? "该 Agent"} 没有团队模型覆盖，无需恢复。`,
       })
       return
     }
@@ -463,14 +705,16 @@ export function ModelConfigView(props: ModelConfigProps) {
   }
 
   async function restore(): Promise<void> {
-    if (saving()) return
+    if (saving() || props.batch !== undefined) return
+    const onRestore = props.onRestore
+    if (onRestore === undefined) return
     setPendingRestore(false)
     setSaving(true)
     setSaveFailed(false)
     setAction("restore")
     props.notify({ tone: "info", message: "正在恢复原生模型选择…" })
     try {
-      const result = await props.onRestore()
+      const result = await onRestore()
       if (disposed) return
       setSaving(false)
       if (result.saved) {
@@ -497,7 +741,7 @@ export function ModelConfigView(props: ModelConfigProps) {
   let toggling = false
 
   async function toggleFavoriteCurrent(): Promise<void> {
-    if (toggling || saving() || pendingRestore()) return
+    if (stage() !== "model" || toggling || saving() || pendingRestore()) return
     const model = selectedModel()
     if (model === undefined) {
       props.notify({
@@ -539,6 +783,14 @@ export function ModelConfigView(props: ModelConfigProps) {
 
   function escape(): void {
     if (saving()) return
+    if (pendingApply()) {
+      setPendingApply(false)
+      return
+    }
+    if (stage() === "targets") {
+      backToModel()
+      return
+    }
     if (pendingRestore()) {
       setPendingRestore(false)
       scheduleFocusSearch()
@@ -554,72 +806,104 @@ export function ModelConfigView(props: ModelConfigProps) {
       {
         id: "opencode-team.model.up",
         bind: "up",
-        enabled: () => !pendingRestore(),
+        enabled: () => !pendingRestore() && !pendingApply(),
         run: () => {
-          if (focus() === "variants") moveVariant(-1)
+          if (stage() === "targets") moveTarget(-1)
+          else if (focus() === "variants") moveVariant(-1)
           else moveModel(-1)
         },
       },
       {
         id: "opencode-team.model.down",
         bind: "down",
-        enabled: () => !pendingRestore(),
+        enabled: () => !pendingRestore() && !pendingApply(),
         run: () => {
-          if (focus() === "variants") moveVariant(1)
+          if (stage() === "targets") moveTarget(1)
+          else if (focus() === "variants") moveVariant(1)
           else moveModel(1)
         },
       },
       {
         id: "opencode-team.model.tab",
         bind: "tab",
-        enabled: () => !pendingRestore(),
-        run: () => cycleRegion(),
+        enabled: () => !pendingRestore() && !pendingApply(),
+        run: () => {
+          if (stage() === "targets") cycleTargetFocus()
+          else cycleRegion()
+        },
       },
       {
         id: "opencode-team.model.shift_tab",
         bind: "shift+tab",
-        enabled: () => !pendingRestore(),
-        run: () => cycleRegion(),
+        enabled: () => !pendingRestore() && !pendingApply(),
+        run: () => {
+          if (stage() === "targets") cycleTargetFocus()
+          else cycleRegion()
+        },
       },
       {
         id: "opencode-team.model.left",
         bind: "left",
-        enabled: () => !pendingRestore(),
+        enabled: () =>
+          !pendingRestore() && !pendingApply() && stage() === "model",
         run: focusModels,
       },
       {
         id: "opencode-team.model.right",
         bind: "right",
-        enabled: () => !pendingRestore(),
+        enabled: () =>
+          !pendingRestore() && !pendingApply() && stage() === "model",
         run: focusVariants,
       },
       {
         id: "opencode-team.model.enter",
         bind: "enter",
-        run: enter,
+        run: (_input, event) => {
+          if (!isBatch() || event?.repeated !== true) enter()
+        },
       },
       {
         id: "opencode-team.model.restore",
         bind: "ctrl+r",
-        enabled: () => !pendingRestore(),
+        enabled: () => props.batch === undefined && !pendingRestore() && !saving(),
         run: requestRestore,
       },
       {
         id: "opencode-team.model.favorite",
         bind: "ctrl+f",
-        enabled: () => !pendingRestore() && !saving(),
+        enabled: () => !pendingRestore() && !saving() && stage() === "model",
         run: () => void toggleFavoriteCurrent(),
+      },
+      {
+        id: "opencode-team.model.toggle_target",
+        bind: "space",
+        enabled: () =>
+          stage() === "targets" &&
+          !pendingApply() &&
+          !saving() &&
+          !targetSearchFocused(),
+        run: toggleCurrentTarget,
+      },
+      {
+        id: "opencode-team.model.toggle_all_targets",
+        bind: "ctrl+a",
+        enabled: () =>
+          stage() === "targets" &&
+          !pendingApply() &&
+          !saving() &&
+          !targetSearchFocused(),
+        run: toggleAllVisibleTargets,
       },
       {
         id: "opencode-team.model.home",
         bind: "home",
-        enabled: () => !pendingRestore(),
+        enabled: () => !pendingRestore() && !pendingApply(),
         run: first,
       },
       {
         id: "opencode-team.model.end",
         bind: "end",
-        enabled: () => !pendingRestore(),
+        enabled: () => !pendingRestore() && !pendingApply(),
         run: last,
       },
       {
@@ -650,50 +934,97 @@ export function ModelConfigView(props: ModelConfigProps) {
     <box flexGrow={1} minHeight={0} flexDirection="column">
       <ViewHeader
         theme={theme()}
-        section="模型配置"
-        right={pendingRestore() ? "ESC 取消" : "ESC 返回"}
+        section={isBatch() ? "批量设置模型" : "模型配置"}
+        right={pendingApply() || pendingRestore() ? "ESC 取消" : "ESC 返回"}
       />
 
       <Show when={!layout().minimal}>
         <box paddingTop={layout().dense ? 0 : 1} flexShrink={0}>
-          <AgentCard
-            theme={theme()}
-            agent={props.agent}
-            compact={layout().compact || layout().dense}
-          />
+          <Show
+            when={props.batch !== undefined}
+            fallback={
+              <Show when={props.agent}>
+                {(agent) => (
+                  <AgentCard
+                    theme={theme()}
+                    agent={agent()}
+                    compact={layout().compact || layout().dense}
+                  />
+                )}
+              </Show>
+            }
+          >
+            <BatchCard
+              theme={theme()}
+              modelLabel={pendingLabel()}
+              selectedCount={selectedTargets().size}
+              stage={stage()}
+              compact={layout().compact || layout().dense}
+            />
+          </Show>
         </box>
       </Show>
 
-      <box paddingTop={layout().minimal || layout().dense ? 0 : 1} flexShrink={0}>
-        <SearchBar
-          theme={theme()}
-          value={query()}
-          focused={searchFocused() && !pendingRestore()}
-          placeholder="模型 / Provider / ID…"
-          right={`共 ${flatModels().length} 个模型`}
-          onFocus={() => {
-            if (!pendingRestore()) focusSearchInput()
-          }}
-          onInput={(value) => {
-            setQuery(value)
-            if (focus() === "variants") setFocus("models")
-          }}
-          inputRef={(value) => {
-            searchInput = value
-            scheduleFocusSearch()
-          }}
-        />
-      </box>
+      <Show when={!pendingApply()}>
+        <box paddingTop={layout().minimal || layout().dense ? 0 : 1} flexShrink={0}>
+          <Show
+            when={stage() === "model"}
+            fallback={
+              <SearchBar
+                theme={theme()}
+                value={targetQuery()}
+                focused={targetSearchFocused()}
+                placeholder="Agent 名称 / 角色 / 模型…"
+                right={`${visibleTargets().length} 个子代理`}
+                onFocus={focusTargetSearchInput}
+                onInput={(value) => {
+                  setTargetQuery(value)
+                  setTargetCursor(0)
+                  if (targetScroll !== undefined && !targetScroll.isDestroyed) {
+                    targetScroll.scrollTo(0)
+                  }
+                }}
+                inputRef={(value) => {
+                  targetSearchInput = value
+                }}
+              />
+            }
+          >
+            <SearchBar
+              theme={theme()}
+              value={query()}
+              focused={searchFocused() && !pendingRestore()}
+              placeholder="模型 / Provider / ID…"
+              right={`共 ${flatModels().length} 个模型`}
+              onFocus={() => {
+                if (!pendingRestore()) focusSearchInput()
+              }}
+              onInput={(value) => {
+                setQuery(value)
+                if (focus() === "variants") setFocus("models")
+              }}
+              inputRef={(value) => {
+                searchInput = value
+                scheduleFocusSearch()
+              }}
+            />
+          </Show>
+        </box>
+      </Show>
 
       <Show when={props.modelError !== undefined}>
         <box paddingTop={1} flexShrink={0}>
           <text fg={theme().text.feedback.warning.base} wrapMode="word">
-            ! {props.modelError}；模型目录不可用时仍可清除团队覆盖。
+            ! {props.modelError}
+            {isBatch()
+              ? "；模型目录不可用时无法批量设置。"
+              : "；模型目录不可用时仍可清除团队覆盖。"}
           </text>
         </box>
       </Show>
 
       <box flexGrow={1} minHeight={0} paddingTop={layout().dense ? 0 : 1} flexDirection="row">
+        <Show when={stage() === "model"}>
         <Show when={showModels()}>
           <box
             width={split() ? listWidth() : undefined}
@@ -756,14 +1087,15 @@ export function ModelConfigView(props: ModelConfigProps) {
             differs={differs()}
             pendingLabel={pendingLabel()}
             currentLabel={currentVariantLabel()}
-            currentModelLabel={props.agent.modelLabel}
+            currentModelLabel={props.agent?.modelLabel ?? ""}
             focused={focus() === "variants"}
             empty={flatModels().length === 0}
             width={split() ? layout().variantWidth : undefined}
             saving={saving()}
             failed={saveFailed()}
             action={action()}
-            canRestore={props.currentOverride !== undefined}
+            batch={isBatch()}
+            canRestore={props.batch === undefined && props.currentOverride !== undefined}
             tight={layout().dense}
             onSelect={(index) => {
               if (pendingRestore()) return
@@ -777,17 +1109,68 @@ export function ModelConfigView(props: ModelConfigProps) {
             }}
           />
         </Show>
+        </Show>
+        <Show when={stage() === "targets"}>
+          <box
+            flexGrow={1}
+            minWidth={0}
+            minHeight={0}
+            flexDirection="column"
+            border={true}
+            borderStyle="rounded"
+            borderColor={targetSearchFocused() ? theme().border.base : selectedRowAccent(theme())}
+            backgroundColor={theme().background.raised.base}
+            title={pendingApply() ? "确认应用范围" : targetSearchFocused() ? "目标子代理" : "› 目标子代理"}
+            titleColor={
+              targetSearchFocused() ? theme().text.muted : selectedRowAccent(theme())
+            }
+          >
+            <BatchTargetList
+              theme={theme()}
+              agents={pendingApply() ? selectedBatchAgents() : visibleTargets()}
+               selected={selectedTargets()}
+              {...(pendingApply() || targetAgent() === undefined ? {} : { cursorID: targetAgent()!.id })}
+              confirming={pendingApply()}
+               width={layout().contentWidth - 2}
+              onToggle={(id) => {
+                if (pendingApply() || saving()) return
+                blurTargetSearchInput()
+                const index = visibleTargets().findIndex((agent) => agent.id === id)
+                if (index >= 0) setTargetCursor(index)
+                toggleTarget(id)
+              }}
+              onRef={(id, node) => targetNodes.set(id, node)}
+              onScrollRef={(value) => {
+                targetScroll = value
+                ensureTargetVisible(targetCursor())
+              }}
+            />
+          </box>
+        </Show>
       </box>
 
       <Show when={pendingRestore()}>
         <ConfirmBar
           theme={theme()}
           message={
-            props.agent.hostModel === undefined
-              ? `清除 ${props.agent.name} 的团队模型覆盖并恢复 OpenCode 原生选择？`
-              : `清除 ${props.agent.name} 的团队模型覆盖，回到 Agent 配置的 ${props.agent.hostModel}？`
+            props.agent?.hostModel === undefined
+              ? `清除 ${props.agent?.name ?? "该 Agent"} 的团队模型覆盖并恢复 OpenCode 原生选择？`
+              : `清除 ${props.agent?.name ?? "该 Agent"} 的团队模型覆盖，回到 Agent 配置的 ${props.agent.hostModel}？`
           }
         />
+      </Show>
+      <Show when={pendingApply()}>
+        <ConfirmBar
+          theme={theme()}
+          message={`将 ${pendingLabel()} 应用到已选的 ${selectedTargets().size} 个子代理？仅勾选项会更新。`}
+        />
+      </Show>
+      <Show when={saveFailed() && stage() === "targets"}>
+        <box flexShrink={0} paddingTop={1}>
+          <text fg={theme().text.feedback.error.base} wrapMode="word">
+            批量应用未完成，模型草稿和已勾选子代理已保留，可再次确认重试。
+          </text>
+        </box>
       </Show>
       <Show when={props.feedback}>
         {(value) => <FeedbackBar theme={theme()} feedback={value()} />}
@@ -801,8 +1184,12 @@ export function ModelConfigView(props: ModelConfigProps) {
         split={layout().split}
         focus={focus()}
         saving={saving()}
-        confirming={pendingRestore()}
+        confirming={pendingRestore() || pendingApply()}
         hasVariants={variants().length > 0}
+        batch={isBatch()}
+        stage={stage()}
+        allVisibleSelected={allVisibleTargetsSelected()}
+        targetSearchFocused={targetSearchFocused()}
       />
     </box>
   )
@@ -1000,6 +1387,7 @@ function VariantPane(props: {
   readonly saving: boolean
   readonly failed: boolean
   readonly action: "save" | "restore"
+  readonly batch: boolean
   readonly canRestore: boolean
   readonly tight: boolean
   readonly onSelect: (index: number) => void
@@ -1010,9 +1398,12 @@ function VariantPane(props: {
   const price = () => formatModelPrice(props.model)
 
   const currentState = (option: VariantOption) =>
-    props.modelIsCurrent && (option.id ?? undefined) === (props.currentVariant ?? undefined)
+    !props.batch &&
+    props.modelIsCurrent &&
+    (option.id ?? undefined) === (props.currentVariant ?? undefined)
 
   const pendingState = (option: VariantOption) =>
+    !props.batch &&
     props.pending &&
     (option.id ?? undefined) === (props.variant ?? undefined) &&
     !currentState(option)
@@ -1089,16 +1480,18 @@ function VariantPane(props: {
                 <text
                   flexShrink={0}
                   fg={
-                    props.modelIsCurrent
+                    props.batch || props.modelIsCurrent
                       ? selectedRowAccent(props.theme)
                       : props.theme.text.muted
                   }
                 >
-                  {props.modelIsCurrent
-                    ? `当前 ${props.currentLabel}`
-                    : props.hasCurrent
-                      ? "未生效"
-                      : "未设置"}
+                  {props.batch
+                    ? "批量草稿"
+                    : props.modelIsCurrent
+                      ? `当前 ${props.currentLabel}`
+                      : props.hasCurrent
+                        ? "未生效"
+                        : "未设置"}
                 </text>
               </box>
 
@@ -1167,34 +1560,54 @@ function VariantPane(props: {
               </Show>
 
               <Divider theme={props.theme} />
-              <text
-                fg={
-                  props.pending || !props.hasCurrent
-                    ? props.theme.text.feedback.warning.base
-                    : props.theme.text.muted
+              <Show
+                when={props.batch}
+                fallback={
+                  <>
+                    <text
+                      fg={
+                        props.pending || !props.hasCurrent
+                          ? props.theme.text.feedback.warning.base
+                          : props.theme.text.muted
+                      }
+                      attributes={TextAttributes.BOLD}
+                    >
+                      {props.pending
+                        ? "待应用"
+                        : !props.hasCurrent
+                          ? "未设置覆盖"
+                          : props.differs
+                            ? "当前生效"
+                            : "当前配置"}
+                    </text>
+                    <text fg={props.theme.text.base} wrapMode="word">
+                      {props.pending
+                        ? props.pendingLabel
+                        : !props.hasCurrent
+                          ? "选择模型后按 Enter 保存"
+                          : props.differs
+                            ? props.currentModelLabel
+                            : "已与当前生效配置一致"}
+                    </text>
+                    <Show when={props.pending || !props.hasCurrent || props.differs}>
+                      <text fg={props.theme.text.muted} wrapMode="word">
+                        Enter 保存{props.canRestore ? " · Ctrl+R 恢复原生" : ""}
+                      </text>
+                    </Show>
+                  </>
                 }
-                attributes={TextAttributes.BOLD}
               >
-                {props.pending
-                  ? "待应用"
-                  : !props.hasCurrent
-                    ? "未设置覆盖"
-                    : props.differs
-                      ? "当前生效"
-                      : "当前配置"}
-              </text>
-              <text fg={props.theme.text.base} wrapMode="word">
-                {props.pending
-                  ? props.pendingLabel
-                  : !props.hasCurrent
-                    ? "选择模型后按 Enter 保存"
-                    : props.differs
-                      ? props.currentModelLabel
-                      : "已与当前生效配置一致"}
-              </text>
-              <Show when={props.pending || !props.hasCurrent || props.differs}>
+                <text
+                  fg={props.theme.text.feedback.warning.base}
+                  attributes={TextAttributes.BOLD}
+                >
+                  下一步：选择目标子代理
+                </text>
+                <text fg={props.theme.text.base} wrapMode="word">
+                  {props.pendingLabel}
+                </text>
                 <text fg={props.theme.text.muted} wrapMode="word">
-                  Enter 保存{props.canRestore ? " · Ctrl+R 恢复原生" : ""}
+                  Enter 进入多选，确认前不会写入策略。
                 </text>
               </Show>
               <Show when={props.saving}>
@@ -1202,7 +1615,7 @@ function VariantPane(props: {
                   {props.action === "restore" ? "正在恢复…" : "正在保存…"}
                 </text>
               </Show>
-              <Show when={props.failed}>
+              <Show when={props.failed && !props.batch}>
                 <text fg={props.theme.text.feedback.error.base}>
                   {props.action === "restore" ? "恢复失败，可重试。" : "保存失败，可重试。"}
                 </text>
@@ -1225,10 +1638,19 @@ function Foot(props: {
   readonly saving: boolean
   readonly confirming: boolean
   readonly hasVariants: boolean
+  readonly batch: boolean
+  readonly stage: "model" | "targets"
+  readonly allVisibleSelected: boolean
+  readonly targetSearchFocused: boolean
 }) {
   const enterLabel = () => {
     if (props.saving) return "处理中…"
     if (props.confirming) return "确认"
+    if (props.batch) {
+      if (props.stage === "targets") return "确认"
+      if (props.focus === "models" && props.hasVariants) return "思考等级"
+      return "下一步"
+    }
     if (props.focus === "models" && props.hasVariants) return "思考等级"
     if (props.focus === "models" && !props.split) return "详情"
     return "保存"
@@ -1238,6 +1660,37 @@ function Foot(props: {
       return [
         { key: "Enter", label: "确认", emphasis: true },
         { key: "ESC", label: "取消" },
+      ]
+    }
+    if (props.batch && props.stage === "targets") {
+      if (props.saving) return [{ key: "…", label: "正在批量保存…", emphasis: true }]
+      return [
+        { key: "↑↓", label: "选择" },
+        { key: "空格", label: "勾选" },
+        {
+          key: "Ctrl+A",
+          label: props.allVisibleSelected ? "取消当前" : "全选当前",
+        },
+        { key: "Tab", label: props.targetSearchFocused ? "返回列表" : "搜索" },
+        { key: "Enter", label: "确认", emphasis: true },
+        { key: "ESC", label: "返回" },
+      ]
+    }
+    if (props.batch) {
+      if (props.minimal) {
+        return [
+          { key: "↑↓", label: props.focus === "variants" ? "思考等级" : "模型" },
+          { key: "←→", label: "切换" },
+          { key: "Enter", label: enterLabel(), emphasis: true },
+          { key: "ESC", label: "返回" },
+        ]
+      }
+      return [
+        { key: "↑↓", label: props.focus === "variants" ? "思考等级" : "模型" },
+        { key: "←→", label: "切换" },
+        { key: "Enter", label: enterLabel(), emphasis: true },
+        { key: "Ctrl+F", label: "收藏" },
+        { key: "ESC", label: "返回" },
       ]
     }
     if (props.minimal) {
@@ -1281,7 +1734,7 @@ function Foot(props: {
       flexWrap="wrap"
     >
       <Hints theme={props.theme} hints={hints()} />
-      <Show when={props.wide && !props.minimal && !props.confirming}>
+      <Show when={props.wide && !props.minimal && !props.confirming && !props.batch}>
         <Legend
           theme={props.theme}
           items={[

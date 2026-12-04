@@ -105,6 +105,7 @@ export interface TeamPolicyOptions {
 export interface TeamPolicyHandlers {
   getTeamPolicy(input?: unknown): Promise<TeamPolicySummary>
   setAgentModel(input?: unknown): Promise<TeamPolicySummary>
+  setAgentModels(input?: unknown): Promise<TeamPolicySummary>
   setDefaultAgent(input?: unknown): Promise<TeamPolicySummary>
   setModelFavorite(input?: unknown): Promise<TeamPolicySummary>
 }
@@ -151,12 +152,12 @@ async function readPolicy(storage: TeamPolicyContext["storage"]): Promise<Policy
   if (raw === undefined) return { agents: {}, defaultAgent: false, favorites: [] }
   if (!isRecord(raw) || raw.version !== POLICY_VERSION || !isRecord(raw.agents)) throw corruptPolicy()
   if (raw.defaultAgent !== undefined && typeof raw.defaultAgent !== "boolean") throw corruptPolicy()
-  const agents: Record<string, string> = {}
+  const agents: [string, string][] = []
   for (const [agentID, model] of Object.entries(raw.agents)) {
     if (agentID.trim() === "" || typeof model !== "string" || parseModelRef(model) === undefined) {
       throw corruptPolicy()
     }
-    agents[agentID] = model
+    agents.push([agentID, model])
   }
   const favorites: string[] = []
   if (raw.favorites !== undefined) {
@@ -168,7 +169,7 @@ async function readPolicy(storage: TeamPolicyContext["storage"]): Promise<Policy
       if (!favorites.includes(base)) favorites.push(base)
     }
   }
-  return { agents, defaultAgent: raw.defaultAgent === true, favorites }
+  return { agents: Object.fromEntries(agents), defaultAgent: raw.defaultAgent === true, favorites }
 }
 
 async function writePolicy(storage: TeamPolicyContext["storage"], state: PolicyState): Promise<void> {
@@ -305,19 +306,30 @@ async function validateModel(ctx: TeamPolicyContext, ref: ModelRef): Promise<str
         .join(", ")}.`
 }
 
-async function validateAgent(ctx: TeamPolicyContext, agentID: string): Promise<string | undefined> {
+async function validateAgents(
+  ctx: TeamPolicyContext,
+  agentIDs: readonly string[],
+  batch: boolean,
+): Promise<string | undefined> {
   const list = ctx.agent?.list
-  if (typeof list !== "function") return undefined
+  if (typeof list !== "function") {
+    return batch ? "This host cannot list agents, so batch model targets cannot be validated." : undefined
+  }
   let data: readonly TeamAgentInfo[]
   try {
     data = (await list()).data
   } catch (error) {
     return `Cannot list agents: ${message(error)}`
   }
-  const agent = data.find((candidate) => candidate.id === agentID)
-  if (agent === undefined) return `Agent "${agentID}" is not available in this location.`
-  if (agent.mode === "primary") {
-    return `Agent "${agentID}" is a primary agent. Team policy only overrides subagent models; primary agents keep OpenCode's native selection.`
+  for (const agentID of agentIDs) {
+    const agent = data.find((candidate) => candidate.id === agentID)
+    if (agent === undefined) {
+      return `Agent "${agentID}" is not available in this location.`
+    }
+    if (agent.mode === "primary") {
+      return `Agent "${agentID}" is a primary agent. Team policy only overrides subagent models; primary agents keep OpenCode's native selection.`
+    }
+    if (batch && agent.hidden === true) return `Agent "${agentID}" is hidden and cannot be a batch target.`
   }
   return undefined
 }
@@ -334,6 +346,7 @@ function unavailable(reason: string, agentsSupported: boolean, agentsError?: str
   return {
     getTeamPolicy: async () => ({ ok: false, supported: false, ...agentState, errors: [reason] }),
     setAgentModel: async () => ({ ok: false, supported: false, ...agentState, errors: [reason] }),
+    setAgentModels: async () => ({ ok: false, supported: false, ...agentState, errors: [reason] }),
     setDefaultAgent: async () => ({ ok: false, supported: false, ...agentState, errors: [reason] }),
     setModelFavorite: async () => ({ ok: false, supported: false, ...agentState, errors: [reason] }),
   }
@@ -527,12 +540,13 @@ async function getState(
   }
 }
 
-async function setAgentModel(
+async function setAgentModels(
   ctx: TeamPolicyContext,
   input: unknown,
   options: TeamPolicyOptions,
   currentConflict: () => Promise<TeamConflict | undefined>,
   ensureMigration: (probe?: MigrationProbe) => Promise<TeamMigration>,
+  batch: boolean,
 ): Promise<TeamPolicySummary> {
   const agentsSupported = options.agentsSupported ?? false
   if (!supportsHook(ctx)) {
@@ -548,18 +562,26 @@ async function setAgentModel(
     return { ...conflictSummary(conflict), agentsSupported }
   }
 
-  const agentID = isRecord(input) ? input.agentID : undefined
+  const targets = isRecord(input) ? (batch ? input.agentIDs : [input.agentID]) : undefined
   const model = isRecord(input) ? input.model : undefined
-  if (typeof agentID !== "string" || agentID.trim() === "") {
-    return { ok: false, supported: true, agentsSupported, errors: ["The agent ID must be a non-empty string."] }
+  if (!Array.isArray(targets) || targets.length === 0 ||
+    ![...targets].every((id): id is string => typeof id === "string" && id.trim() !== "")) {
+    return {
+      ok: false, supported: true, agentsSupported,
+      errors: [batch ? "Select at least one valid agent ID." : "The agent ID must be a non-empty string."],
+    }
   }
-  if (model !== null && typeof model !== "string") {
-    return { ok: false, supported: true, agentsSupported, errors: ["The agent model must be a string or null."] }
+  if (typeof model !== "string" && (batch || model !== null)) {
+    return {
+      ok: false, supported: true, agentsSupported,
+      errors: [batch ? "The batch model must be a string." : "The agent model must be a string or null."],
+    }
   }
+  const agentIDs = [...new Set(targets)]
 
-  let ref: ModelRef | undefined
-  if (model !== null) {
-    ref = parseModelRef(model)
+  let reference: string | undefined
+  if (typeof model === "string") {
+    const ref = parseModelRef(model)
     if (ref === undefined) {
       return {
         ok: false,
@@ -570,21 +592,24 @@ async function setAgentModel(
     }
     const invalidModel = await validateModel(ctx, ref)
     if (invalidModel !== undefined) return { ok: false, supported: true, agentsSupported, errors: [invalidModel] }
-    const invalidAgent = await validateAgent(ctx, agentID)
+    const invalidAgent = await validateAgents(ctx, agentIDs, batch)
     if (invalidAgent !== undefined) return { ok: false, supported: true, agentsSupported, errors: [invalidAgent] }
+    reference = formatModelRef(ref)
   }
 
   let agents: Record<string, string>
   try {
     agents = await mutatePolicy(async () => {
       const next = await readPolicy(ctx.storage)
-      if (model === null) {
-        delete next.agents[agentID]
-      } else {
-        next.agents[agentID] = formatModelRef(ref!)
+      const value = reference
+      if (value === undefined) {
+        delete next.agents[agentIDs[0]!]
+        await writePolicy(ctx.storage, next)
+        return next.agents
       }
-      await writePolicy(ctx.storage, next)
-      return next.agents
+      const models = { ...next.agents, ...Object.fromEntries(agentIDs.map(id => [id, value])) }
+      await writePolicy(ctx.storage, { ...next, agents: models })
+      return models
     })
   } catch (error) {
     return { ok: false, supported: true, agentsSupported, errors: [message(error)] }
@@ -750,7 +775,8 @@ export async function registerTeamPolicy(
   }
   return {
     getTeamPolicy: () => getState(ctx, options, currentConflict, ensureMigration),
-    setAgentModel: (input) => setAgentModel(ctx, input, options, currentConflict, ensureMigration),
+    setAgentModel: (input) => setAgentModels(ctx, input, options, currentConflict, ensureMigration, false),
+    setAgentModels: (input) => setAgentModels(ctx, input, options, currentConflict, ensureMigration, true),
     setDefaultAgent: (input) =>
       setDefaultAgent(ctx, input, options, currentConflict, ensureMigration),
     setModelFavorite: (input) => setModelFavorite(ctx, input, options, currentConflict),

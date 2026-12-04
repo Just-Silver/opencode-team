@@ -200,6 +200,79 @@ async function register(options: HostOptions) {
   return { host, handlers }
 }
 
+test("批量应用同一模型和 Variant，只更新目标并保留其他团队设置", async () => {
+  const storage = fakeStorage({
+    [POLICY_KEY]: {
+      version: 1,
+      agents: { qa: "provider-a/model-a#low", explore: "provider-a/model-a" },
+      defaultAgent: true,
+      favorites: ["provider-a/model-a"],
+    },
+  })
+  const set = storage.api.set
+  let policyWrites = 0
+  storage.api.set = async (key, value) => {
+    if (key === POLICY_KEY) policyWrites++
+    await set(key, value)
+  }
+  const { handlers } = await register({ storage, models: CATALOG })
+  const reply = await handlers.setAgentModels({ agentIDs: ["qa", "reviewer"], model: "provider-a/model/img#high" })
+  assert.equal(reply.ok, true)
+  assert.equal(policyWrites, 1)
+  const state = await handlers.getTeamPolicy()
+  assert.deepEqual({ ...state.models }, {
+    qa: "provider-a/model/img#high",
+    explore: "provider-a/model-a",
+    reviewer: "provider-a/model/img#high",
+  })
+  assert.equal(state.defaultAgent, true)
+  assert.deepEqual(state.favorites, ["provider-a/model-a"])
+})
+
+test("批量目标不可配置或 Variant 无效时，不修改任何目标", async () => {
+  const storage = fakeStorage(enabledPolicy({ qa: "provider-a/model-a#low" }))
+  const agents = teamAgents()
+  agents.set("hidden", { id: "hidden", name: "Hidden", mode: "subagent", hidden: true, permissions: [] })
+  const { handlers } = await register({ storage, agents, models: CATALOG })
+  for (const [agentIDs, model] of [
+    [["qa", "removed"], "provider-a/model-a#high"],
+    [["qa", "orchestrator"], "provider-a/model-a#high"],
+    [["qa", "hidden"], "provider-a/model-a#high"],
+    [["qa", "reviewer"], "provider-a/model-a#removed"],
+    [["qa", "reviewer"], null],
+    [[], "provider-a/model-a#high"],
+  ] as const) {
+    assert.equal((await handlers.setAgentModels({ agentIDs, model })).ok, false)
+    assert.deepEqual({ ...(await handlers.getTeamPolicy()).models }, { qa: "provider-a/model-a#low" })
+  }
+})
+
+test("宿主无法核验批量目标时拒绝写入", async () => {
+  const storage = fakeStorage(enabledPolicy({ qa: "provider-a/model-a#low" }))
+  const { handlers } = await register({ storage, models: CATALOG, agentTransform: false })
+  const result = await handlers.setAgentModels({ agentIDs: ["qa", "reviewer"], model: "provider-a/model-a#high" })
+  assert.equal(result.ok, false)
+  assert.deepEqual({ ...(await handlers.getTeamPolicy()).models }, { qa: "provider-a/model-a#low" })
+})
+
+test("批量写入与其他团队设置并发时，不覆盖彼此的更新", async () => {
+  const storage = fakeStorage()
+  const { handlers } = await register({ storage, models: CATALOG })
+  const replies = await Promise.all([
+    handlers.setAgentModels({ agentIDs: ["qa", "reviewer"], model: "provider-a/model-a" }),
+    handlers.setAgentModel({ agentID: "explore", model: "provider-a/model/img" }),
+    handlers.setModelFavorite({ model: "provider-a/model/img", favorite: true }),
+  ])
+  assert.ok(replies.every(reply => reply.ok))
+  const state = await handlers.getTeamPolicy()
+  assert.deepEqual({ ...state.models }, {
+    qa: "provider-a/model-a",
+    reviewer: "provider-a/model-a",
+    explore: "provider-a/model/img",
+  })
+  assert.deepEqual(state.favorites, ["provider-a/model/img"])
+})
+
 async function intercept(
   host: FakeHost,
   input: unknown,
@@ -691,6 +764,9 @@ test("旧版插件仍在加载时不覆盖输入、报告冲突并拒绝改写�
   const saved = await handlers.setAgentModel({ agentID: "general", model: "provider-a/model-a#low" })
   assert.equal(saved.ok, false)
   assert.ok((saved.errors ?? []).join(" ").includes("legacy plugin"))
+  const batch = await handlers.setAgentModels({ agentIDs: ["general", "qa"], model: "provider-a/model-a#low" })
+  assert.equal(batch.ok, false)
+  assert.equal(batch.conflict?.pluginID, "opencode-subagent-model")
   assert.deepEqual(storage.map.get(POLICY_KEY), {
     version: 1,
     agents: {

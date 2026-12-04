@@ -19,6 +19,7 @@ function items<T>(response: { data: T[] }): T[] {
 export function desktopTeam(client: DesktopClient, location: TeamLocation | undefined, signal?: AbortSignal): {
   load(): Promise<LoadTeamDashboardResult>
   save(agent: DashboardAgent, model: string | null): Promise<ModelSelectionResult>
+  saveBatch(agents: readonly DashboardAgent[], model: string): Promise<ModelSelectionResult>
   setDefault(enabled: boolean): Promise<ModelSelectionResult>
   favorite(model: string, favorite: boolean): Promise<ModelSelectionResult>
 } {
@@ -30,6 +31,7 @@ export function desktopTeam(client: DesktopClient, location: TeamLocation | unde
     return {
       load: async () => ({ kind: "blocked", message: missingLocation }),
       save: failed,
+      saveBatch: failed,
       setDefault: failed,
       favorite: failed,
     }
@@ -65,6 +67,7 @@ export function desktopTeam(client: DesktopClient, location: TeamLocation | unde
       }
     },
     save: policy.save,
+    saveBatch: policy.saveBatch,
     favorite: policy.setFavorite,
     async setDefault(enabled) {
       const result = await policy.setDefault(enabled)

@@ -6,12 +6,12 @@ import {
   buildDashboardGroups,
   feedbackDismissMs,
   type DashboardAgent,
-  type Feedback,
 } from "../view/model.ts"
 import type { LoadTeamDashboardResult, TeamDashboardData } from "../view/team-data.ts"
 import { errorMessage, type ModelSelectionResult } from "../view/team-policy.ts"
 import { TeamDashboard } from "./dashboard.tsx"
 import { desktopTeam, missingLocation } from "./data.ts"
+import { OperationStatus, type OperationFeedback } from "./parts.tsx"
 
 interface DesktopTeamProps {
   readonly ctx: Context
@@ -57,7 +57,9 @@ export function DesktopTeam(props: DesktopTeamProps) {
         loading={false}
         busy={false}
         favorites={[]}
+        onFeedback={() => {}}
         onSave={async () => ({ saved: false, tone: "info", message: "" })}
+        onSaveBatch={async () => ({ saved: false, tone: "info", message: "" })}
         onDefaultAgent={() => {}}
         onToggleFavorite={async () => false}
       />
@@ -83,11 +85,16 @@ function ConnectedTeam(props: ConnectedTeamProps) {
   const { client, location } = props.binding
   const [version, setVersion] = createSignal(1)
   const [busy, setBusy] = createSignal(false)
-  const [feedback, setFeedback] = createSignal<Feedback>()
+  const [feedback, setFeedback] = createSignal<OperationFeedback>()
   const [change, setChange] = createSignal<{ readonly base: LoadTeamDashboardResult; readonly data: TeamDashboardData }>()
   const lifetime = new AbortController()
   const signal = AbortSignal.any([props.signal, lifetime.signal])
   onCleanup(() => lifetime.abort())
+  function publishFeedback({ tone, message, announcedByDialog }: OperationFeedback): void {
+    if (!signal.aborted && props.current()) {
+      setFeedback({ tone, message, ...(announcedByDialog ? { announcedByDialog } : {}) })
+    }
+  }
   createEffect(() => {
     const value = feedback()
     if (value === undefined) return
@@ -141,44 +148,37 @@ function ConnectedTeam(props: ConnectedTeamProps) {
   }
   async function mutate(
     run: () => Promise<ModelSelectionResult>,
-    options?: { readonly quiet?: boolean },
+    options?: { readonly background?: boolean },
   ): Promise<ModelSelectionResult> {
-    const quiet = options?.quiet === true
+    const background = options?.background === true
     const base = request.latest
-    const value = data()
-    if (!value || !base || busy() || signal.aborted || !props.current()) {
+    if (!data() || !base || busy() || signal.aborted || !props.current()) {
       return { saved: false, tone: "info", message: "当前无法提交，请稍后重试。" }
     }
-    if (!quiet) setBusy(true)
+    if (!background) setBusy(true)
     setFeedback(undefined)
     try {
       const result = await run()
-      if (signal.aborted || !props.current() || request.latest !== base) {
+      const latest = data()
+      if (!latest || signal.aborted || !props.current() || request.latest !== base) {
         return { saved: false, tone: "warning", message: "团队数据已刷新，请基于最新配置重试。" }
       }
       if (result.saved) {
         setChange({
           base,
           data: {
-            ...value,
-            overrides: result.models ?? value.overrides,
-            defaultAgent: result.defaultAgent ?? value.defaultAgent,
-            favorites: result.favorites ?? value.favorites,
+            ...latest,
+            overrides: result.models ?? latest.overrides,
+            defaultAgent: result.defaultAgent ?? latest.defaultAgent,
+            favorites: result.favorites ?? latest.favorites,
           },
         })
-        if (!quiet) setFeedback({ tone: result.tone, message: result.message })
-      } else {
-        setFeedback({ tone: result.tone, message: result.message })
       }
       return result
     } catch (error) {
-      const message = `保存失败：${errorMessage(error)}`
-      if (!signal.aborted && props.current()) {
-        setFeedback({ tone: "error", message })
-      }
-      return { saved: false, tone: "error", message }
+      return { saved: false, tone: "error", message: `保存失败：${errorMessage(error)}` }
     } finally {
-      if (!signal.aborted && !quiet) setBusy(false)
+      if (!signal.aborted && !background) setBusy(false)
     }
   }
 
@@ -195,25 +195,59 @@ function ConnectedTeam(props: ConnectedTeamProps) {
     return mutate(() => api.save(latest, model))
   }
 
+  function saveBatch(
+    agents: readonly DashboardAgent[],
+    model: string,
+  ): Promise<ModelSelectionResult> {
+    const view = dashboard()
+    if (!view || view.modelError !== undefined) {
+      return Promise.resolve({
+        saved: false,
+        tone: "info",
+        message: "模型目录不可用，无法批量保存。",
+      })
+    }
+    const latest = new Map(view.groups.flatMap((group) => group.agents).map((agent) => [agent.id, agent]))
+    const stale = agents.some((agent) => {
+      const current = latest.get(agent.id)
+      return current === undefined || !current.canConfigure || current.mode === "primary"
+    })
+    if (agents.length === 0 || stale) {
+      return Promise.resolve({
+        saved: false,
+        tone: "warning",
+        message: "部分子代理已不在当前团队视图中，请刷新后重试。",
+      })
+    }
+    return mutate(() => api.saveBatch(agents, model))
+  }
+
   return (
-    <TeamDashboard
-      location={location.directory}
-      data={dashboard()}
-      blocked={blocked()}
-      loading={request.loading || (request.latest === undefined && request.error === undefined)}
-      busy={busy()}
-      warning={warning()}
-      feedback={feedback()}
-      favorites={favorites()}
-      onRefresh={refresh}
-      onSave={save}
-      onDefaultAgent={(enabled) => {
-        if (dashboard()?.defaultAgentAvailable) void mutate(() => api.setDefault(enabled))
-      }}
-      onToggleFavorite={async (ref, favorite) => {
-        const result = await mutate(() => api.favorite(ref, favorite), { quiet: true })
-        return result.saved
-      }}
-    />
+    <div class="team-panel-frame">
+      <TeamDashboard
+        location={location.directory}
+        data={dashboard()}
+        blocked={blocked()}
+        loading={request.loading || (request.latest === undefined && request.error === undefined)}
+        busy={busy()}
+        warning={warning()}
+        favorites={favorites()}
+        onFeedback={publishFeedback}
+        onRefresh={refresh}
+        onSave={save}
+        onSaveBatch={saveBatch}
+        onDefaultAgent={async (enabled) => {
+          if (dashboard()?.defaultAgentAvailable) publishFeedback(await mutate(() => api.setDefault(enabled)))
+        }}
+        onToggleFavorite={async (ref, favorite) => {
+          const result = await mutate(() => api.favorite(ref, favorite), { background: true })
+          publishFeedback(result.saved
+            ? { tone: "success", message: favorite ? "已加入收藏，可在「收藏」筛选中查看。" : "已取消收藏。" }
+            : result)
+          return result.saved
+        }}
+      />
+      <OperationStatus feedback={feedback()} />
+    </div>
   )
 }

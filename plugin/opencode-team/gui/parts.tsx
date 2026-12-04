@@ -75,23 +75,34 @@ export function Badge(props: {
   )
 }
 
-export function FeedbackLine(props: { readonly feedback: Feedback }) {
-  const tone = () => toneClass(props.feedback.tone)
-  const marker = () => {
-    if (props.feedback.tone === "success") return "✓"
-    if (props.feedback.tone === "info") return "·"
-    return "!"
-  }
+export type OperationFeedback = Feedback & { readonly announcedByDialog?: true }
+
+export function OperationStatus(props: { readonly feedback: OperationFeedback | undefined }) {
+  const announcement = () => props.feedback?.announcedByDialog ? undefined : props.feedback
   return (
     <div
-      class={`team-feedback ${tone()}`}
-      role={props.feedback.tone === "error" ? "alert" : "status"}
-      aria-live={props.feedback.tone === "error" ? "assertive" : "polite"}
+      class="team-operation-status"
+      aria-label="团队操作通知"
+      role="region"
+      tabIndex={props.feedback === undefined ? undefined : 0}
+      title={props.feedback?.message}
     >
-      <span class="team-feedback__marker" aria-hidden="true">
-        {marker()}
+      <span class="team-sr-only" role="status" aria-atomic="true">
+        {announcement()?.tone !== "error" ? announcement()?.message : ""}
       </span>
-      <span>{props.feedback.message}</span>
+      <span class="team-sr-only" role="alert" aria-atomic="true">
+        {announcement()?.tone === "error" ? announcement()?.message : ""}
+      </span>
+      <Show when={props.feedback}>
+        {(feedback) => (
+          <div class={`team-operation-status__message ${toneClass(feedback().tone)}`}>
+            <span class="team-operation-status__marker" aria-hidden="true">
+              {feedback().tone === "success" ? "✓" : feedback().tone === "info" ? "·" : "!"}
+            </span>
+            <span>{feedback().message}</span>
+          </div>
+        )}
+      </Show>
     </div>
   )
 }
@@ -137,7 +148,6 @@ export function restoreMessage(agent: DashboardAgent): string {
 export function ClearConfirm(props: {
   readonly agent: DashboardAgent
   readonly busy: boolean
-  readonly error?: string
   readonly onConfirm: () => void
   readonly onCancel: () => void
 }) {
@@ -145,13 +155,6 @@ export function ClearConfirm(props: {
   return (
     <div class="team-confirm" role="alert" aria-live="assertive">
       <p>{restoreMessage(props.agent)}</p>
-      <Show when={props.error}>
-        {(message) => (
-          <p class="team-tone--error" role="alert">
-            {message()}
-          </p>
-        )}
-      </Show>
       <div class="team-actions">
         <ui.Button
           variant="danger"

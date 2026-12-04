@@ -28,6 +28,7 @@ import {
   type Feedback,
   type PermissionEffect,
 } from "./model.ts"
+import { batchTargets } from "./batch-model.ts"
 import { ModelConfigView } from "./model-config.tsx"
 import type { ModelSelectionResult } from "./team.ts"
 import {
@@ -76,6 +77,10 @@ export interface TeamDashboardProps {
     agent: DashboardAgent,
     model: string | null,
   ) => Promise<ModelSelectionResult>
+  readonly saveBatch: (
+    agents: readonly DashboardAgent[],
+    model: string,
+  ) => Promise<ModelSelectionResult>
   readonly restoreModel: (agent: DashboardAgent) => Promise<ModelSelectionResult>
   readonly close: () => void
 }
@@ -97,6 +102,7 @@ export function TeamDashboard(props: TeamDashboardProps) {
   const [query, setQuery] = createSignal("")
   const [pane, setPane] = createSignal<"list" | "detail">("list")
   const [modelOpen, setModelOpen] = createSignal(false)
+  const [batchOpen, setBatchOpen] = createSignal(false)
   const [configAgentID, setConfigAgentID] = createSignal<string>()
   const [feedback, setFeedback] = createSignal<Feedback>()
   const [pendingRestore, setPendingRestore] = createSignal<DashboardAgent>()
@@ -237,7 +243,40 @@ export function TeamDashboard(props: TeamDashboardProps) {
     if (target !== undefined && !target.isDestroyed) target.scrollBy(delta * 10)
   }
 
+  async function openBatch(): Promise<void> {
+    if (modelOpen() || batchOpen() || refreshingModels() || pendingRestore() !== undefined || restoring()) return
+    const targets = batchTargets(allGroups().flatMap((group) => group.agents))
+    if (targets.length === 0) {
+      showFeedback({ tone: "info", message: "当前没有可配置的子代理。" })
+      return
+    }
+    if (modelError() !== undefined || models().length === 0) {
+      setRefreshingModels(true)
+      showFeedback({ tone: "info", message: "正在重新读取模型目录…" })
+      try {
+        const next = await props.refreshModels()
+        if (disposed) return
+        setModels(next.models)
+        setModelError(next.error)
+      } catch (error) {
+        if (disposed) return
+        showFeedback({
+          tone: "warning",
+          message: `模型目录刷新失败：${error instanceof Error ? error.message : String(error)}`,
+        })
+        return
+      } finally {
+        if (!disposed) setRefreshingModels(false)
+      }
+    }
+    if (disposed || pendingRestore() !== undefined || restoring()) return
+    setFeedback(undefined)
+    blurSearch()
+    setBatchOpen(true)
+  }
+
   async function choose(): Promise<void> {
+    if (modelOpen() || batchOpen() || refreshingModels()) return
     const agent = selected()
     if (agent === undefined) {
       if (selectedID() === SETTINGS_ID) {
@@ -260,7 +299,7 @@ export function TeamDashboard(props: TeamDashboardProps) {
       })
       return
     }
-    if (!refreshingModels() && (modelError() !== undefined || models().length === 0)) {
+    if (modelError() !== undefined || models().length === 0) {
       setRefreshingModels(true)
       showFeedback({ tone: "info", message: "正在重新读取模型目录…" })
       try {
@@ -278,6 +317,7 @@ export function TeamDashboard(props: TeamDashboardProps) {
         if (!disposed) setRefreshingModels(false)
       }
     }
+    if (disposed || pendingRestore() !== undefined || restoring()) return
     setConfigAgentID(agent.id)
     setModelOpen(true)
   }
@@ -363,7 +403,7 @@ export function TeamDashboard(props: TeamDashboardProps) {
   props.layer(() => ({
     mode: "modal",
     priority: 10,
-    enabled: () => !modelOpen(),
+    enabled: () => !modelOpen() && !batchOpen(),
     commands: [
       {
         id: "opencode-team.dashboard.up",
@@ -422,6 +462,12 @@ export function TeamDashboard(props: TeamDashboardProps) {
         run: () => void toggleDefaultAgentNow(),
       },
       {
+        id: "opencode-team.dashboard.batch",
+        bind: "ctrl+b",
+        enabled: () => pendingRestore() === undefined && !restoring(),
+        run: () => void openBatch(),
+      },
+      {
         id: "opencode-team.dashboard.restore",
         bind: "ctrl+r",
         enabled: () => pendingRestore() === undefined,
@@ -468,42 +514,72 @@ export function TeamDashboard(props: TeamDashboardProps) {
       paddingBottom={1}
     >
       <Show
-        when={!modelOpen()}
+        when={!modelOpen() && !batchOpen()}
         fallback={
-          <Show when={configAgent()}>
-            {(agent) => (
-              <ModelConfigView
-                agent={agent()}
-                models={models()}
-                providers={props.providers}
-                currentOverride={overrides()[agent().id]}
-                {...(modelError() === undefined ? {} : { modelError: modelError() })}
-                favorites={props.favorites}
-                toggleFavorite={props.toggleFavorite}
-                theme={theme()}
-                layer={props.layer}
-                feedback={feedback()}
-                onClose={() => {
-                  setModelOpen(false)
-                  setConfigAgentID(undefined)
-                }}
-                onSave={async (model) => {
-                  const result = await props.saveModel(agent(), model)
+          <Show
+            when={batchOpen()}
+            fallback={
+              <Show when={configAgent()}>
+                {(agent) => (
+                  <ModelConfigView
+                    agent={agent()}
+                    models={models()}
+                    providers={props.providers}
+                    currentOverride={overrides()[agent().id]}
+                    {...(modelError() === undefined ? {} : { modelError: modelError() })}
+                    favorites={props.favorites}
+                    toggleFavorite={props.toggleFavorite}
+                    theme={theme()}
+                    layer={props.layer}
+                    feedback={feedback()}
+                    onClose={() => {
+                      setModelOpen(false)
+                      setConfigAgentID(undefined)
+                    }}
+                    onSave={async (model) => {
+                      const result = await props.saveModel(agent(), model)
+                      if (disposed) return result
+                      if (result.saved && result.models !== undefined) setOverrides(result.models)
+                      showFeedback({ tone: result.tone, message: result.message })
+                      return result
+                    }}
+                    onRestore={async () => {
+                      const result = await props.restoreModel(agent())
+                      if (disposed) return result
+                      if (result.saved && result.models !== undefined) setOverrides(result.models)
+                      showFeedback({ tone: result.tone, message: result.message })
+                      return result
+                    }}
+                    notify={showFeedback}
+                  />
+                )}
+              </Show>
+            }
+          >
+            <ModelConfigView
+              models={models()}
+              providers={props.providers}
+              {...(modelError() === undefined ? {} : { modelError: modelError() })}
+              favorites={props.favorites}
+              toggleFavorite={props.toggleFavorite}
+              theme={theme()}
+              layer={props.layer}
+              feedback={feedback()}
+              batch={{
+                agents: allGroups().flatMap((group) => group.agents),
+                saveBatch: async (agents, model) => {
+                  const result = await props.saveBatch(agents, model)
                   if (disposed) return result
                   if (result.saved && result.models !== undefined) setOverrides(result.models)
-                  showFeedback({ tone: result.tone, message: result.message })
                   return result
-                }}
-                onRestore={async () => {
-                  const result = await props.restoreModel(agent())
-                  if (disposed) return result
-                  if (result.saved && result.models !== undefined) setOverrides(result.models)
-                  showFeedback({ tone: result.tone, message: result.message })
-                  return result
-                }}
-                notify={showFeedback}
-              />
-            )}
+                },
+              }}
+              onClose={() => {
+                setBatchOpen(false)
+                scheduleFocusSearch()
+              }}
+              notify={showFeedback}
+            />
           </Show>
         }
       >
@@ -532,6 +608,14 @@ export function TeamDashboard(props: TeamDashboardProps) {
             />
           </box>
         </Show>
+
+        <box paddingTop={layout().dense ? 0 : 1} flexShrink={0}>
+          <BatchEntryBar
+            theme={theme()}
+            compact={layout().minimal || layout().compact}
+            onOpen={() => void openBatch()}
+          />
+        </box>
 
         <box paddingTop={layout().minimal || layout().dense ? 0 : 1} flexShrink={0}>
           <SearchBar
@@ -662,6 +746,42 @@ function DefaultAgentBar(props: {
           </span>
         </text>
       </Show>
+    </box>
+  )
+}
+
+/** 批量入口同时服务鼠标与快捷键；实际可配置目标在打开时再校验。 */
+function BatchEntryBar(props: {
+  readonly theme: Theme
+  readonly compact: boolean
+  readonly onOpen: () => void
+}) {
+  return (
+    <box
+      flexDirection="row"
+      justifyContent="space-between"
+      gap={2}
+      flexShrink={0}
+      backgroundColor={props.theme.background.raised.base}
+      border={["left"]}
+      borderColor={props.theme.border.base}
+      paddingLeft={1}
+      paddingRight={1}
+      onMouseUp={props.onOpen}
+    >
+      <box flexDirection="row" gap={1} minWidth={0}>
+        <text flexShrink={0} fg={rowForeground(props.theme)} attributes={TextAttributes.BOLD}>
+          批量设置模型
+        </text>
+        <Show when={!props.compact}>
+          <text overflow="hidden" wrapMode="none" fg={props.theme.text.muted}>
+            选择一次模型与思考等级，应用到多个子代理
+          </text>
+        </Show>
+      </box>
+      <text flexShrink={0} fg={props.theme.text.muted}>
+        Ctrl+B
+      </text>
     </box>
   )
 }
@@ -1114,6 +1234,7 @@ function Footer(props: {
       return [
         { key: "↑↓", label: "选择" },
         { key: "Enter", label: "详情" },
+        { key: "Ctrl+B", label: "批量" },
         { key: "ESC", label: "关闭" },
       ]
     }
@@ -1121,6 +1242,7 @@ function Footer(props: {
       { key: "↑↓", label: "选择" },
       { key: "Enter", label: enter() },
       { key: "Ctrl+R", label: "恢复原生" },
+      { key: "Ctrl+B", label: "批量" },
       { key: "ESC", label: "关闭" },
     ]
   }

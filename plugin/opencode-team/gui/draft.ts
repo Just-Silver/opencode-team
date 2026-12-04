@@ -88,6 +88,48 @@ export function draftModelRef(draft: ModelDraft): string | undefined {
   return buildModelRef(draft.baseRef, draft.variant)
 }
 
+export interface BatchModelDraft {
+  readonly baseRef: string
+  readonly variant?: string
+  readonly explicit: boolean
+}
+
+export function emptyBatchDraft(): BatchModelDraft {
+  return { baseRef: "", explicit: false }
+}
+
+export function selectBatchModel(draft: BatchModelDraft, baseRef: string): BatchModelDraft {
+  if (baseRef === draft.baseRef) return draft
+  // 换模型时丢弃旧 Variant，避免把上一个模型的强度带到新模型。
+  return { baseRef, explicit: true }
+}
+
+export function selectBatchVariant(
+  draft: BatchModelDraft,
+  variant: string | undefined,
+): BatchModelDraft {
+  return {
+    ...draft,
+    ...(variant === undefined ? { variant: undefined } : { variant }),
+  }
+}
+
+export function batchModelRef(draft: BatchModelDraft): string | undefined {
+  if (!draft.explicit || draft.baseRef === "") return undefined
+  return buildModelRef(draft.baseRef, draft.variant)
+}
+
+export function batchDraftReady(
+  draft: BatchModelDraft,
+  models: readonly ModelInfo[],
+  modelError: string | undefined,
+): boolean {
+  if (modelError !== undefined || !draft.explicit || draft.baseRef === "") return false
+  const model = resolveModel(models, draft.baseRef)
+  if (model === undefined) return false
+  return draft.variant === undefined || variantsFor(model).includes(draft.variant)
+}
+
 export function draftDirty(draft: ModelDraft, agent: DashboardAgent): boolean {
   if (!draft.explicit || draft.baseRef === "") return false
   const current = currentModelOf(agent)
@@ -142,7 +184,10 @@ export function draftCanSave(
   return draftDirty(draft, agent)
 }
 
-export type LeaveTarget = { readonly kind: "agent"; readonly id: string } | { readonly kind: "back" }
+export type LeaveTarget =
+  | { readonly kind: "agent"; readonly id: string }
+  | { readonly kind: "back" }
+  | { readonly kind: "batch" }
 
 export interface LeaveRequest {
   readonly from: string

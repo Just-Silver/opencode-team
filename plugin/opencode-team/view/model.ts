@@ -678,7 +678,7 @@ export function buildDashboardAgent(
     configTag,
     configBadge,
     configTone: statusTone(status),
-    canConfigure: input.known && mode !== "primary",
+    canConfigure: input.known && input.hidden !== true && mode !== "primary",
     canRestore: teamModel !== undefined,
     prompt,
     permissions: summarizePermissions(input.permissions),

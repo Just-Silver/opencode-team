@@ -8,6 +8,12 @@ import {
   type TeamPolicyOptions,
 } from "../plugin/opencode-team/policy.ts"
 import {
+  batchTargets,
+  canApplyBatch,
+  toggleBatchTarget,
+  toggleVisibleBatchTargets,
+} from "../plugin/opencode-team/view/batch-model.ts"
+import {
   buildDashboardAgent,
   buildDashboardGroups,
   buildModelRef,
@@ -44,6 +50,7 @@ import {
   saveAgentModel,
   setDefaultAgent,
 } from "../plugin/opencode-team/view/team.ts"
+import { teamPolicy } from "../plugin/opencode-team/view/team-policy.ts"
 
 const POLICY_KEY = "team-policy"
 const CURRENT_LOCATION = { directory: "D:\\projects\\demo" }
@@ -317,6 +324,48 @@ async function harness(input: HarnessInput) {
 
   return { ctx, calls, storage, handlers, desktopClient }
 }
+
+test("批量保存只在服务端确认全部目标已更新时返回成功", async () => {
+  const agents = [dashboardAgent("qa"), dashboardAgent("reviewer")]
+  let calls = 0
+  const client = {
+    rpc: () => ({
+      setAgentModels: async (body: unknown, options: { location: unknown }) => {
+        assert.deepEqual(body, { agentIDs: ["qa", "reviewer"], model: "provider-a/alpha#high" })
+        assert.deepEqual(options.location, CURRENT_LOCATION)
+        calls++
+        return {
+          ok: true,
+          supported: true,
+          models: calls === 1
+            ? { qa: "provider-a/alpha#high" }
+            : { qa: "provider-a/alpha#high", reviewer: "provider-a/alpha#high" },
+        }
+      },
+    }),
+  } as unknown as ReturnType<Parameters<typeof teamPolicy>[0]>
+  const policy = teamPolicy(() => client, CURRENT_LOCATION)
+  assert.equal((await policy.saveBatch(agents, "provider-a/alpha#high")).saved, false)
+  assert.equal((await policy.saveBatch(agents, "provider-a/alpha#high")).saved, true)
+  assert.equal(calls, 2)
+})
+
+test("批量选择过滤时保留已选子代理，目标失效时不能应用", () => {
+  const agents = buildDashboardGroups(inputs(), { removed: "provider-a/alpha" }, [ALPHA], PROVIDERS)
+    .flatMap(group => group.agents)
+  const hidden = buildDashboardAgent(inputs().find(agent => agent.id === "hidden-helper")!, {}, [ALPHA], PROVIDERS)
+  const candidates = batchTargets([...agents, hidden]).map(agent => agent.id)
+  for (const id of ["orchestrator", "hidden-helper", "removed"]) assert.ok(!candidates.includes(id))
+  assert.equal(canApplyBatch(agents, new Set()), false)
+  const picked = toggleBatchTarget(new Set(), "qa")
+  const visible = batchTargets(agents, "reviewer")
+  assert.deepEqual(visible.map(agent => agent.id), ["reviewer"])
+  const both = toggleVisibleBatchTargets(picked, visible)
+  assert.deepEqual([...both], ["qa", "reviewer"])
+  assert.equal(canApplyBatch(agents, both), true)
+  assert.deepEqual([...toggleVisibleBatchTargets(both, visible)], ["qa"])
+  assert.equal(canApplyBatch(agents.filter(agent => agent.id !== "qa"), both), false)
+})
 
 test("Desktop 从会话目录读取宿主定义与团队策略，和 TUI 共用保存与清除结果", async () => {
   const agents = AGENTS.map((agent) => agent.id === "qa"

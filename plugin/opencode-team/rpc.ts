@@ -65,6 +65,18 @@ export const teamRpc = {
       },
       output: stateOutput,
     },
+    setAgentModels: {
+      input: {
+        type: "object",
+        properties: {
+          agentIDs: { type: "array", minItems: 1, items: { type: "string", minLength: 1 } },
+          model: { type: "string", minLength: 1 },
+        },
+        required: ["agentIDs", "model"],
+        additionalProperties: false,
+      },
+      output: stateOutput,
+    },
     setDefaultAgent: {
       input: {
         type: "object",

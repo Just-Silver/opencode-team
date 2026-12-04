@@ -5,6 +5,13 @@ import { createEffect, createMemo, createSignal, For, on, onCleanup, onMount, Sh
 
 import { errorMessage, type ModelSelectionResult } from "../view/team-policy.ts"
 import {
+  batchTargets,
+  canApplyBatch,
+  toggleBatchTarget,
+  toggleVisibleBatchTargets,
+} from "../view/batch-model.ts"
+import {
+  describeModel,
   effectTone,
   filterDashboardGroups,
   parseModelRef,
@@ -16,28 +23,36 @@ import {
   type Feedback,
 } from "../view/model.ts"
 import {
+  batchDraftReady,
+  batchModelRef,
   draftBaselineSync,
   draftCanSave,
+  draftDirty,
   draftForAgent,
   draftModelRef,
+  emptyBatchDraft,
   leaveAfterSave,
   leaveRequest,
+  selectBatchModel,
+  selectBatchVariant,
   selectDraftModel,
   selectDraftVariant,
+  type BatchModelDraft,
   type LeaveRequest,
   type LeaveTarget,
   type ModelDraft,
   type ModelFilter,
 } from "./draft.ts"
-import { TeamModelEditor } from "./model-picker.tsx"
+import { BatchModelPicker, TeamModelEditor } from "./model-picker.tsx"
+import { BatchConfirm, BatchTargets } from "./batch.tsx"
 import {
   Badge,
   Banner,
   ClearConfirm,
-  FeedbackLine,
   SearchBox,
   effectLabel,
   toneClass,
+  type OperationFeedback,
 } from "./parts.tsx"
 
 export interface TeamDashboardProps {
@@ -54,16 +69,23 @@ export interface TeamDashboardProps {
     readonly defaultAgentAvailable: boolean
   }
   readonly busy: boolean
-  readonly feedback?: Feedback
   readonly favorites: readonly string[]
+  readonly onFeedback: (feedback: OperationFeedback) => void
   readonly onRefresh?: () => void
   /** 返回服务端回执；“保存并离开”只在该回执确认成功后才切换目标。 */
   readonly onSave: (agent: DashboardAgent, model: string | null) => Promise<ModelSelectionResult>
+  /** 批量写入只接受完整成功回执；失败时保留面板内的草稿与目标。 */
+  readonly onSaveBatch: (
+    agents: readonly DashboardAgent[],
+    model: string,
+  ) => Promise<ModelSelectionResult>
   readonly onDefaultAgent: (enabled: boolean) => void
   readonly onToggleFavorite: (ref: string, favorite: boolean) => Promise<boolean>
 }
 
 export { teamStyles } from "./styles.ts"
+
+type BatchStep = "model" | "targets" | "confirm"
 
 export function TeamDashboard(props: TeamDashboardProps) {
   const ui = usePlugin().ui
@@ -73,14 +95,16 @@ export function TeamDashboard(props: TeamDashboardProps) {
   const [draft, setDraft] = createSignal<ModelDraft>()
   const [baselineRef, setBaselineRef] = createSignal<string | undefined>()
   const [pendingClearID, setPendingClearID] = createSignal<string>()
-  const [clearError, setClearError] = createSignal("")
-  const [notice, setNotice] = createSignal<string>()
   const [saving, setSaving] = createSignal(false)
   const [leave, setLeave] = createSignal<LeaveRequest>()
-  const [leaveError, setLeaveError] = createSignal("")
+  const [leaveAnnouncement, setLeaveAnnouncement] = createSignal("")
   const [favoritesSnapshot, setFavoritesSnapshot] = createSignal<readonly string[]>(props.favorites)
   const [editorQuery, setEditorQuery] = createSignal("")
   const [editorFilter, setEditorFilter] = createSignal<ModelFilter>({ kind: "all" })
+  const [batchStep, setBatchStep] = createSignal<BatchStep>()
+  const [batchDraft, setBatchDraft] = createSignal<BatchModelDraft>()
+  const [batchSelected, setBatchSelected] = createSignal<ReadonlySet<string>>(new Set())
+  const [batchQuery, setBatchQuery] = createSignal("")
   const [short, setShort] = createSignal(false)
   let detailRef: HTMLElement | undefined
   let rootRef: HTMLElement | undefined
@@ -130,6 +154,37 @@ export function TeamDashboard(props: TeamDashboardProps) {
     )
   }
   const leaveBusy = () => saving() || props.busy
+  const batchAllTargets = createMemo(() => batchTargets(rows()))
+  const batchVisibleTargets = createMemo(() => batchTargets(rows(), batchQuery()))
+  const batchChosen = createMemo(() => {
+    const selected = batchSelected()
+    return batchAllTargets().filter((agent) => selected.has(agent.id))
+  })
+  const batchCanApply = createMemo(() => canApplyBatch(rows(), batchSelected()))
+  const batchExpired = createMemo(() => {
+    const selected = batchSelected()
+    if (selected.size === 0) return false
+    const available = new Set(batchAllTargets().map((agent) => agent.id))
+    return [...selected].some((id) => !available.has(id))
+  })
+  const batchAllVisibleSelected = createMemo(() => {
+    const visible = batchVisibleTargets()
+    return visible.length > 0 && visible.every((agent) => batchSelected().has(agent.id))
+  })
+  const batchModelReady = () => {
+    const value = batchDraft()
+    return value !== undefined && batchDraftReady(value, models(), props.data?.modelError)
+  }
+  const batchCanContinue = () => batchAllTargets().length > 0 && batchModelReady()
+  const batchRef = () => {
+    const value = batchDraft()
+    return value === undefined ? undefined : batchModelRef(value)
+  }
+  const batchModelLabel = () => {
+    const ref = batchRef()
+    if (ref === undefined) return ""
+    return describeModel(ref, "subagent", models(), props.data?.providers ?? []).label
+  }
 
   createEffect(() => {
     // 编辑中的对象由 configAgentID 绑定；搜索过滤不得改写选中行或换成别的 Agent。
@@ -138,13 +193,6 @@ export function TeamDashboard(props: TeamDashboardProps) {
     if (id !== "" && id !== selectedID()) setSelectedID(id)
     // 搜索过滤可能在不经过 selectAgent 的情况下换行，确认条不能留到另一个 Agent 上。
     if (pendingClearID() !== undefined && pendingClearID() !== id) setPendingClearID(undefined)
-  })
-
-  createEffect(() => {
-    const message = notice()
-    if (message === undefined) return
-    const timer = setTimeout(() => setNotice(undefined), 6000)
-    onCleanup(() => clearTimeout(timer))
   })
 
   createEffect(() => {
@@ -157,10 +205,9 @@ export function TeamDashboard(props: TeamDashboardProps) {
       setPendingClearID(undefined)
       if (leave() !== undefined) {
         setLeave(undefined)
-        setLeaveError("")
-        setNotice("正在配置的 Agent 已不在当前团队视图中，已取消离开。")
+        props.onFeedback({ tone: "warning", message: "正在配置的 Agent 已不在当前团队视图中，已取消离开。" })
       } else {
-        setNotice("正在配置的 Agent 已不在当前团队视图中，已返回详情。")
+        props.onFeedback({ tone: "warning", message: "正在配置的 Agent 已不在当前团队视图中，已返回详情。" })
       }
     }
   })
@@ -193,7 +240,7 @@ export function TeamDashboard(props: TeamDashboardProps) {
           setBaselineRef(nextRef)
           return
         }
-        setNotice("服务端配置已更新，未保存的模型草稿已保留。")
+        props.onFeedback({ tone: "warning", message: "服务端配置已更新，未保存的模型草稿已保留。" })
         setBaselineRef(nextRef)
       },
       { defer: true },
@@ -236,13 +283,43 @@ export function TeamDashboard(props: TeamDashboardProps) {
     onCleanup(() => window.removeEventListener("keydown", onKey, true))
   })
 
+  createEffect(
+    on(
+      batchStep,
+      (step) => {
+        if (detailRef === undefined) return
+        detailRef.scrollTop = 0
+        if (step === "confirm") detailRef.focus({ preventScroll: true })
+      },
+      { defer: true },
+    ),
+  )
+
+  // 批量流程的 Esc 只退一步：确认 → 目标 → 模型 → 关闭，均不写策略。
+  createEffect(() => {
+    const step = batchStep()
+    if (step === undefined || leave() !== undefined) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || saving() || !(event.target instanceof Node) ||
+        !rootRef?.contains(event.target)) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.repeat) return
+      if (step === "confirm") setBatchStep("targets")
+      else if (step === "targets") setBatchStep("model")
+      else closeBatch()
+    }
+    window.addEventListener("keydown", onKey, true)
+    onCleanup(() => window.removeEventListener("keydown", onKey, true))
+  })
+
   function selectAgent(id: string): void {
+    if (batchStep() !== undefined) return
     if (configAgentID() === id) return
     if (configAgentID() !== undefined) {
       requestLeave({ kind: "agent", id })
       return
     }
-    setNotice(undefined)
     setSelectedID(id)
     if (detailRef !== undefined) detailRef.scrollTop = 0
     // 确认条只对当前选中的 Agent 生效，换行等同于取消误触的清除确认。
@@ -253,8 +330,6 @@ export function TeamDashboard(props: TeamDashboardProps) {
     if (agent.known !== true || agent.mode === "primary") return
     if (configAgentID() !== undefined) return
     setPendingClearID(undefined)
-    setClearError("")
-    setNotice(undefined)
     const next = draftForAgent(agent)
     setDraft(next)
     setBaselineRef(draftModelRef(next))
@@ -268,30 +343,29 @@ export function TeamDashboard(props: TeamDashboardProps) {
 
   function requestClear(agent: DashboardAgent): void {
     if (agent.canRestore !== true || saving()) return
-    setClearError("")
     setPendingClearID(agent.id)
   }
 
   function cancelClear(): void {
     setPendingClearID(undefined)
-    setClearError("")
   }
 
   async function confirmClearNow(): Promise<void> {
     const agent = pendingClear()
     if (agent === undefined || saving()) return
+    const value = draft()
+    const keepsDraft = configAgentID() === agent.id && value !== undefined && draftDirty(value, agent)
     setSaving(true)
-    setClearError("")
     try {
       const result = await props.onSave(agent, null)
-      if (!result.saved) {
-        setClearError(result.message)
-        return
-      }
+      props.onFeedback(result.saved && keepsDraft
+        ? { tone: "warning", message: `${result.message}。未保存的模型草稿已保留。` }
+        : result)
+      if (!result.saved) return
       setPendingClearID(undefined)
       // 不清编辑器与草稿：基线同步会在没有改动时更新，有未保存改动时保留并提示。
     } catch (error) {
-      setClearError(`清除失败：${errorMessage(error)}`)
+      props.onFeedback({ tone: "error", message: `清除失败：${errorMessage(error)}` })
     } finally {
       setSaving(false)
     }
@@ -310,24 +384,19 @@ export function TeamDashboard(props: TeamDashboardProps) {
       applyLeave(target)
       return
     }
-    setNotice(undefined)
-    setLeaveError("")
     setPendingClearID(undefined)
-    setClearError("")
+    setLeaveAnnouncement("")
     setLeave(request)
   }
 
-  /** 继续编辑：保留草稿，只清理离开等待。 */
   function stayEditing(): void {
     setLeave(undefined)
-    setLeaveError("")
   }
 
   function discardChanges(): void {
     if (saving()) return
     const request = leave()
     if (request === undefined) return
-    setLeaveError("")
     setLeave(undefined)
     applyLeave(request.target)
   }
@@ -337,28 +406,37 @@ export function TeamDashboard(props: TeamDashboardProps) {
     const agent = configAgent()
     const value = draft()
     if (request === undefined || agent === undefined || value === undefined || saving()) return
+    function reportFailure(feedback: Feedback): void {
+      if (leave() === request) {
+        setLeaveAnnouncement(feedback.message)
+        props.onFeedback({ ...feedback, announcedByDialog: true })
+      } else {
+        props.onFeedback(feedback)
+      }
+    }
     if (!canSaveDraft()) {
-      setLeaveError("当前草稿没有可保存的更改，或模型目录不可用。")
+      reportFailure({ tone: "warning", message: "当前草稿没有可保存的更改，或模型目录不可用。" })
       return
     }
+    setLeaveAnnouncement("")
     setSaving(true)
-    setLeaveError("")
     try {
       const result = await props.onSave(agent, draftModelRef(value)!)
       const decision = leaveAfterSave(request, leave(), result.saved)
       if (decision === "fail") {
-        setLeaveError(result.message)
+        reportFailure(result)
         return
       }
       // 保存过程中关闭确认框：写入已发生，但离开意图作废。
       if (decision === "stay") {
-        setNotice("模型已保存；离开已取消。")
+        props.onFeedback({ tone: "success", message: "模型已保存；离开已取消。" })
         return
       }
+      props.onFeedback(result)
       setLeave(undefined)
       applyLeave(request.target)
     } catch (error) {
-      setLeaveError(`保存失败：${errorMessage(error)}`)
+      reportFailure({ tone: "error", message: `保存失败：${errorMessage(error)}` })
     } finally {
       setSaving(false)
     }
@@ -367,14 +445,17 @@ export function TeamDashboard(props: TeamDashboardProps) {
   /** 目标在刷新后失效时安全回到可用详情，不写入目标。 */
   function applyLeave(target: LeaveTarget): void {
     setPendingClearID(undefined)
-    setClearError("")
     setDraft(undefined)
     setBaselineRef(undefined)
     setConfigAgentID(undefined)
+    if (target.kind === "batch") {
+      startBatch()
+      return
+    }
     if (target.kind === "back") return
     const next = rows().find((agent) => agent.id === target.id)
     if (next === undefined) {
-      setNotice("目标 Agent 已不在当前团队视图中，已返回详情。")
+      props.onFeedback({ tone: "warning", message: "目标 Agent 已不在当前团队视图中，已返回详情。" })
       return
     }
     // 目标被 Agent 搜索过滤掉时清空搜索，避免随后又被可见首行覆盖。
@@ -390,18 +471,118 @@ export function TeamDashboard(props: TeamDashboardProps) {
     if (!canSaveDraft()) return
     setSaving(true)
     try {
-      await props.onSave(agent, draftModelRef(value)!)
+      props.onFeedback(await props.onSave(agent, draftModelRef(value)!))
     } catch (error) {
-      setNotice(`保存失败：${errorMessage(error)}`)
+      props.onFeedback({ tone: "error", message: `保存失败：${errorMessage(error)}` })
     } finally {
       setSaving(false)
     }
   }
 
+  function startBatch(): void {
+    setLeave(undefined)
+    setPendingClearID(undefined)
+    setConfigAgentID(undefined)
+    setDraft(undefined)
+    setBaselineRef(undefined)
+    setBatchDraft(emptyBatchDraft())
+    setBatchSelected(new Set<string>())
+    setBatchQuery("")
+    // 与单代理编辑器一致：进入流程时固定收藏快照，浏览期间收藏不重排列表。
+    setFavoritesSnapshot(props.favorites)
+    setEditorQuery("")
+    setEditorFilter({ kind: "all" })
+    setBatchStep("model")
+  }
+
+  function requestBatch(): void {
+    if (editorBusy() || batchStep() !== undefined) return
+    if (batchTargets(rows()).length === 0) {
+      props.onFeedback({ tone: "info", message: "当前没有可批量配置的子代理。" })
+      return
+    }
+    if (configAgentID() !== undefined) {
+      requestLeave({ kind: "batch" })
+      return
+    }
+    startBatch()
+  }
+
+  function closeBatch(): void {
+    if (saving()) return
+    setBatchStep(undefined)
+    setBatchDraft(undefined)
+    setBatchSelected(new Set<string>())
+    setBatchQuery("")
+  }
+
+  function goBatchTargets(): void {
+    if (!batchCanContinue() || saving()) return
+    setBatchStep("targets")
+  }
+
+  function goBatchConfirm(): void {
+    if (!batchCanApply() || !batchModelReady() || editorBusy()) return
+    setBatchStep("confirm")
+  }
+
+  function toggleBatch(id: string): void {
+    if (saving()) return
+    setBatchSelected((selected) => toggleBatchTarget(selected, id))
+  }
+
+  function toggleBatchVisible(): void {
+    if (saving()) return
+    const visible = batchVisibleTargets()
+    setBatchSelected((selected) => toggleVisibleBatchTargets(selected, visible))
+  }
+
+  function pruneBatchSelection(): void {
+    if (saving()) return
+    const available = new Set(batchAllTargets().map((agent) => agent.id))
+    setBatchSelected((selected) => new Set([...selected].filter((id) => available.has(id))))
+  }
+
+  async function applyBatch(): Promise<void> {
+    const value = batchDraft()
+    const ref = value === undefined ? undefined : batchModelRef(value)
+    if (batchStep() !== "confirm" || editorBusy() || ref === undefined) return
+    if (!batchCanApply() || !batchModelReady()) {
+      props.onFeedback({ tone: "warning", message: "已选子代理或模型已失效，请返回重新选择。" })
+      return
+    }
+    const targets = batchChosen()
+    if (targets.length === 0) return
+    setSaving(true)
+    try {
+      const result = await props.onSaveBatch(targets, ref)
+      if (!result.saved) {
+        props.onFeedback(result)
+        return
+      }
+      setBatchStep(undefined)
+      setBatchDraft(undefined)
+      setBatchSelected(new Set<string>())
+      setBatchQuery("")
+      props.onFeedback({ tone: "success", message: `已更新 ${targets.length} 个子代理` })
+    } catch (error) {
+      props.onFeedback({ tone: "error", message: `批量保存失败：${errorMessage(error)}` })
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  function refreshFavoriteGroups(announce = false): void {
+    setFavoritesSnapshot(props.favorites)
+    if (announce) props.onFeedback({ tone: "success", message: "收藏分组已刷新。" })
+  }
+
   const targetLabel = (target: LeaveTarget): string =>
     target.kind === "back"
       ? "确定退出模型配置？"
-      : `是否切换到 ${rows().find((agent) => agent.id === target.id)?.name ?? target.id}？`
+      : target.kind === "batch"
+        ? "是否进入批量修改模型？"
+        : `是否切换到 ${rows().find((agent) => agent.id === target.id)?.name ?? target.id}？`
 
   return (
     <section
@@ -481,18 +662,6 @@ export function TeamDashboard(props: TeamDashboardProps) {
                     )}
                   </Show>
 
-                  <Show when={notice()}>
-                    {(message) => (
-                      <p class="team-notice" role="status">
-                        {message()}
-                      </p>
-                    )}
-                  </Show>
-
-                  <Show when={props.feedback}>
-                    {(feedback) => <FeedbackLine feedback={feedback()} />}
-                  </Show>
-
                   <DefaultAgentRow
                     ui={ui}
                     available={data().defaultAgentAvailable}
@@ -517,6 +686,21 @@ export function TeamDashboard(props: TeamDashboardProps) {
                         <ui.Loader size="small" /> 正在读取…
                       </Show>
                     </span>
+                    <ui.Button
+                      size="small"
+                      variant="neutral"
+                      class="team-batch-entry"
+                      onClick={requestBatch}
+                      disabled={
+                        props.loading ||
+                        props.busy ||
+                        saving() ||
+                        batchStep() !== undefined ||
+                        batchTargets(rows()).length === 0
+                      }
+                    >
+                      批量修改模型
+                    </ui.Button>
                   </div>
 
                   <div class="team-split">
@@ -525,92 +709,185 @@ export function TeamDashboard(props: TeamDashboardProps) {
                       selectedID={configAgentID() ?? activeID()}
                       editingID={configAgentID()}
                       busy={props.busy}
+                      locked={batchStep() !== undefined}
                       onSelect={selectAgent}
                     />
                     <section
-                      class={`team-detail${editing() === undefined ? "" : " team-detail--editor"}`}
-                      aria-label={editing() === undefined ? "Agent 详情" : "模型配置"}
+                      class={`team-detail${editing() === undefined && batchStep() === undefined ? "" : " team-detail--editor"}`}
+                      tabIndex={-1}
+                      aria-label={
+                        batchStep() !== undefined
+                          ? "批量修改模型"
+                          : editing() === undefined
+                            ? "Agent 详情"
+                            : "模型配置"
+                      }
                       ref={(el) => (detailRef = el)}
                     >
-                      <Show
-                        when={editing()}
-                        fallback={
-                          <Show
-                            when={selected()}
-                            fallback={
-                              <p class="team-empty" role="status">
-                                选择一个 Agent 查看详情。
-                              </p>
-                            }
-                          >
-                            {(agent) => (
-                              <AgentDetailBody
-                                agent={agent()}
-                                models={data().models}
-                                {...(data().modelError === undefined
-                                  ? {}
-                                  : { modelError: data().modelError! })}
-                                confirmingClear={pendingClearID() === agent().id}
-                                clearError={clearError()}
+                      <Show when={batchStep()}>
+                        {(step) => (
+                          <>
+                            <Show when={step() === "model"}>
+                              <Show when={batchDraft()}>
+                                {(value) => (
+                                  <BatchModelPicker
+                                    draft={value()}
+                                    models={data().models}
+                                    providers={data().providers}
+                                    favorites={props.favorites}
+                                    favoritesSnapshot={favoritesSnapshot()}
+                                    query={editorQuery()}
+                                    filter={editorFilter()}
+                                    onQuery={setEditorQuery}
+                                    onFilter={setEditorFilter}
+                                    onRefreshFavorites={refreshFavoriteGroups}
+                                    {...(data().modelError === undefined
+                                      ? {}
+                                      : { modelError: data().modelError! })}
+                                    loading={props.loading}
+                                    busy={editorBusy()}
+                                    canContinue={batchCanContinue()}
+                                    {...(props.onRefresh === undefined
+                                      ? {}
+                                      : { onRefresh: props.onRefresh })}
+                                    onSelectModel={(ref) =>
+                                      setBatchDraft((current) =>
+                                        current === undefined
+                                          ? current
+                                          : selectBatchModel(current, ref),
+                                      )
+                                    }
+                                    onSelectVariant={(variant) =>
+                                      setBatchDraft((current) =>
+                                        current === undefined
+                                          ? current
+                                          : selectBatchVariant(current, variant),
+                                      )
+                                    }
+                                    onCancel={closeBatch}
+                                    onNext={goBatchTargets}
+                                    onToggleFavorite={props.onToggleFavorite}
+                                  />
+                                )}
+                              </Show>
+                            </Show>
+                            <Show when={step() === "targets"}>
+                              <BatchTargets
+                                agents={batchVisibleTargets()}
+                                total={batchAllTargets().length}
+                                selected={batchSelected()}
+                                query={batchQuery()}
                                 busy={editorBusy()}
-                                onConfigure={() => openModel(agent())}
-                                onRequestClear={() => requestClear(agent())}
-                                onCancelClear={cancelClear}
-                                onConfirmClear={() => void confirmClearNow()}
+                                allVisibleSelected={batchAllVisibleSelected()}
+                                 canNext={batchCanApply() && batchModelReady()}
+                                 expired={batchExpired()}
+                                 modelUnavailable={!batchModelReady()}
+                                onQuery={setBatchQuery}
+                                onToggle={toggleBatch}
+                                onToggleVisible={toggleBatchVisible}
+                                onPruneExpired={pruneBatchSelection}
+                                onBack={() => setBatchStep("model")}
+                                onCancel={closeBatch}
+                                onNext={goBatchConfirm}
                               />
-                            )}
-                          </Show>
-                        }
-                      >
-                        {(agent) => (
-                          <Show when={draft()}>
-                            {(value) => (
-                              <TeamModelEditor
-                                agent={agent()}
-                                draft={value()}
-                                models={data().models}
-                                providers={data().providers}
-                                favorites={props.favorites}
-                                favoritesSnapshot={favoritesSnapshot()}
-                                query={editorQuery()}
-                                filter={editorFilter()}
-                                onQuery={setEditorQuery}
-                                onFilter={setEditorFilter}
-                                onRefreshFavorites={() => setFavoritesSnapshot(props.favorites)}
-                                {...(data().modelError === undefined
-                                  ? {}
-                                  : { modelError: data().modelError! })}
-                                loading={props.loading}
+                            </Show>
+                            <Show when={step() === "confirm"}>
+                              <BatchConfirm
+                                modelLabel={batchModelLabel()}
+                                modelRef={batchRef() ?? ""}
+                                targets={batchChosen()}
+                                selectedCount={batchSelected().size}
+                                expired={batchExpired()}
+                                 canApply={batchCanApply() && batchModelReady()}
+                                 modelUnavailable={!batchModelReady()}
                                 busy={editorBusy()}
-                                saving={saving()}
-                                canSave={canSaveDraft()}
-                                confirmingClear={pendingClearID() === agent().id}
-                                clearError={clearError()}
-                                {...(props.onRefresh === undefined ? {} : { onRefresh: props.onRefresh })}
-                                onSelectModel={(ref) =>
-                                  setDraft((current) =>
-                                    current === undefined
-                                      ? current
-                                      : selectDraftModel(current, agent(), ref, data().models),
-                                  )
-                                }
-                                onSelectVariant={(variant) =>
-                                  setDraft((current) =>
-                                    current === undefined
-                                      ? current
-                                      : selectDraftVariant(current, variant),
-                                  )
-                                }
-                                onBack={() => requestLeave({ kind: "back" })}
-                                onSave={() => void saveDraft()}
-                                onRequestClear={() => requestClear(agent())}
-                                onCancelClear={cancelClear}
-                                onConfirmClear={() => void confirmClearNow()}
-                                onToggleFavorite={props.onToggleFavorite}
+                                onBack={() => setBatchStep("targets")}
+                                onCancel={closeBatch}
+                                onApply={() => void applyBatch()}
                               />
-                            )}
-                          </Show>
+                            </Show>
+                          </>
                         )}
+                      </Show>
+                      <Show when={batchStep() === undefined}>
+                        <Show
+                          when={editing()}
+                          fallback={
+                            <Show
+                              when={selected()}
+                              fallback={
+                                <p class="team-empty" role="status">
+                                  选择一个 Agent 查看详情。
+                                </p>
+                              }
+                            >
+                              {(agent) => (
+                                <AgentDetailBody
+                                  agent={agent()}
+                                  models={data().models}
+                                  {...(data().modelError === undefined
+                                    ? {}
+                                    : { modelError: data().modelError! })}
+                                  confirmingClear={pendingClearID() === agent().id}
+                                  busy={editorBusy()}
+                                  onConfigure={() => openModel(agent())}
+                                  onRequestClear={() => requestClear(agent())}
+                                  onCancelClear={cancelClear}
+                                  onConfirmClear={() => void confirmClearNow()}
+                                />
+                              )}
+                            </Show>
+                          }
+                        >
+                          {(agent) => (
+                            <Show when={draft()}>
+                              {(value) => (
+                                <TeamModelEditor
+                                  agent={agent()}
+                                  draft={value()}
+                                  models={data().models}
+                                  providers={data().providers}
+                                  favorites={props.favorites}
+                                  favoritesSnapshot={favoritesSnapshot()}
+                                  query={editorQuery()}
+                                  filter={editorFilter()}
+                                  onQuery={setEditorQuery}
+                                  onFilter={setEditorFilter}
+                                  onRefreshFavorites={refreshFavoriteGroups}
+                                  {...(data().modelError === undefined
+                                    ? {}
+                                    : { modelError: data().modelError! })}
+                                  loading={props.loading}
+                                  busy={editorBusy()}
+                                  saving={saving()}
+                                  canSave={canSaveDraft()}
+                                  confirmingClear={pendingClearID() === agent().id}
+                                  {...(props.onRefresh === undefined ? {} : { onRefresh: props.onRefresh })}
+                                  onSelectModel={(ref) =>
+                                    setDraft((current) =>
+                                      current === undefined
+                                        ? current
+                                        : selectDraftModel(current, agent(), ref, data().models),
+                                    )
+                                  }
+                                  onSelectVariant={(variant) =>
+                                    setDraft((current) =>
+                                      current === undefined
+                                        ? current
+                                        : selectDraftVariant(current, variant),
+                                    )
+                                  }
+                                  onBack={() => requestLeave({ kind: "back" })}
+                                  onSave={() => void saveDraft()}
+                                  onRequestClear={() => requestClear(agent())}
+                                  onCancelClear={cancelClear}
+                                  onConfirmClear={() => void confirmClearNow()}
+                                  onToggleFavorite={props.onToggleFavorite}
+                                />
+                              )}
+                            </Show>
+                          )}
+                        </Show>
                       </Show>
                     </section>
                   </div>
@@ -639,18 +916,12 @@ export function TeamDashboard(props: TeamDashboardProps) {
               <h3 id="team-leave-title" class="team-leave__title">
                 未保存的模型配置
               </h3>
+              <span class="team-sr-only" role="alert" aria-atomic="true">{leaveAnnouncement()}</span>
               <p class="team-note">
                 {rows().find((agent) => agent.id === request().from)?.name ?? request().from}
                 {" 有未保存的模型配置。"}
                 {targetLabel(request().target)}
               </p>
-              <Show when={leaveError()}>
-                {(message) => (
-                  <p class={toneClass("error")} role="alert">
-                    {message()}
-                  </p>
-                )}
-              </Show>
               <div class="team-actions team-leave__actions">
                 <ui.Button size="small" variant="neutral" onClick={stayEditing} autofocus>
                   继续编辑
@@ -725,6 +996,7 @@ function AgentList(props: {
   readonly selectedID: string
   readonly editingID: string | undefined
   readonly busy: boolean
+  readonly locked: boolean
   readonly onSelect: (id: string) => void
 }) {
   return (
@@ -757,7 +1029,7 @@ function AgentList(props: {
                           aria-pressed={agent.id === props.selectedID}
                           aria-current={agent.id === props.editingID ? "true" : undefined}
                           onClick={() => props.onSelect(agent.id)}
-                          disabled={props.busy}
+                          disabled={props.busy || props.locked}
                         >
                           <span class="team-agent__line">
                             <span class="team-agent__name">{agent.name}</span>
@@ -813,7 +1085,6 @@ function AgentDetailBody(props: {
   readonly models: readonly ModelInfo[]
   readonly modelError?: string
   readonly confirmingClear: boolean
-  readonly clearError: string
   readonly busy: boolean
   readonly onConfigure: () => void
   readonly onRequestClear: () => void
@@ -923,7 +1194,6 @@ function AgentDetailBody(props: {
           <ClearConfirm
             agent={props.agent}
             busy={props.busy}
-            error={props.clearError}
             onConfirm={props.onConfirmClear}
             onCancel={props.onCancelClear}
           />
