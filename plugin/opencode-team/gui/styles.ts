@@ -395,31 +395,37 @@ export const teamStyles = String.raw`
   white-space: nowrap;
 }
 
-.team-agent__model {
-  display: block;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-base);
-  font-size: var(--font-size-small);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.team-agent__meta {
+.team-agent__model-line {
   display: flex;
   align-items: baseline;
   gap: 2px;
   min-width: 0;
-  overflow: hidden;
-  color: var(--text-weak);
   font-size: var(--font-size-small);
+}
+
+.team-agent__model {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-base);
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.team-agent__meta > span {
+.team-agent__variant {
+  flex: none;
+  color: var(--text-weak);
+  white-space: nowrap;
+}
+
+.team-agent__meta {
+  display: block;
   min-width: 0;
   overflow: hidden;
+  color: var(--text-weak);
+  font-size: var(--font-size-small);
   text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .team-dot {

@@ -1,6 +1,6 @@
 {
   "name": "@justsilver/opencode-team",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "type": "module",
   "description": "Zero-config multi-agent team for OpenCode V2: Orchestrator, QA, Reviewer, and per-agent subagent model/variant policy",
   "license": "MIT",
@@ -13,7 +13,15 @@
   "bugs": {
     "url": "https://github.com/Just-Silver/opencode-team/issues"
   },
-  "keywords": ["opencode", "opencode-plugin", "agent", "team", "orchestrator", "subagent", "model"],
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "agent",
+    "team",
+    "orchestrator",
+    "subagent",
+    "model"
+  ],
   "main": "./plugin/opencode-team/index.ts",
   "exports": {
     ".": "./plugin/opencode-team/index.ts",
@@ -22,7 +30,13 @@
     "./gui-experimental": "./dist/gui-experimental.cjs",
     "./rpc": "./plugin/opencode-team/rpc.ts"
   },
-  "files": ["plugin/**/*.ts", "plugin/**/*.tsx", "dist/**/*.js", "dist/**/*.cjs", "CHANGELOG.md"],
+  "files": [
+    "plugin/**/*.ts",
+    "plugin/**/*.tsx",
+    "dist/**/*.js",
+    "dist/**/*.cjs",
+    "CHANGELOG.md"
+  ],
   "publishConfig": {
     "access": "public",
     "tag": "next"
@@ -49,9 +63,15 @@
     "solid-js": ">=1.9.12 <2"
   },
   "peerDependenciesMeta": {
-    "@opentui/core": { "optional": true },
-    "@opentui/solid": { "optional": true },
-    "solid-js": { "optional": true }
+    "@opentui/core": {
+      "optional": true
+    },
+    "@opentui/solid": {
+      "optional": true
+    },
+    "solid-js": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@babel/core": "^7.29.0",

@@ -1037,18 +1037,20 @@ function AgentList(props: {
                               <span class="team-dot" title="团队覆盖" aria-label="团队覆盖" />
                             </Show>
                           </span>
-                          <span class="team-agent__model" title={agent.modelLabel}>
-                            {agent.modelParts.model}
-                          </span>
-                          <Show when={agent.modelParts.provider || agent.modelParts.variant}>
-                            <span class="team-agent__meta">
-                              <Show when={agent.modelParts.provider}>
-                                {(provider) => <span>{provider()}</span>}
-                              </Show>
-                              <Show when={agent.modelParts.variant}>
-                                {(variant) => <span>· {variant()}</span>}
-                              </Show>
+                          <span class="team-agent__model-line">
+                            <span class="team-agent__model" title={agent.modelLabel}>
+                              {agent.modelParts.model}
                             </span>
+                            <Show when={agent.modelParts.variant}>
+                              {(variant) => (
+                                <span class="team-agent__variant">· {variant()}</span>
+                              )}
+                            </Show>
+                          </span>
+                          <Show when={agent.modelParts.provider}>
+                            {(provider) => (
+                              <span class="team-agent__meta">{provider()}</span>
+                            )}
                           </Show>
                         </button>
                       </li>
