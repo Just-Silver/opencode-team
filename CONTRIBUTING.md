@@ -14,6 +14,17 @@
   Desktop 架构见 [Desktop GUI](docs/team-gui.md)；
   策略、存储、Agent 注册与迁移边界见[策略契约](docs/team-policy.md)与[团队 Agent](docs/team-agents.md)。
 
+### 开发依赖兼容性
+
+开发用的 `@opentui/core` 与 `@opentui/solid` 对齐 `@opencode/theme` 所用的 OpenTUI 版本，避免旧版
+`babel-plugin-module-resolver` 依赖 `glob` 的默认导出。发布包仍由宿主提供 [TUI 运行时](#npm-分发)。
+`@opentui/core` 声明需要 Node ≥ 26.4，Node 24 下 npm 默认会提示 `EBADENGINE`。启用
+`engine-strict` 的开发环境请使用满足该要求的 Node 版本。
+
+`overrides` 只覆盖开发依赖树中的 `glob` 13 和 `minimatch` 10，待上游支持安全版本后移除。
+升级时应同时验证文件匹配和本地包的打包、解压。`pacote` 21 的 `tar.c()` 调用依赖 Node 流的
+`.on()` 和 `.pipe()`，直接覆盖到 `tar` 8 会破坏打包，需等上游适配或提供兼容的安全修复。
+
 ## 开发前准备
 
 改本仓库源码前先运行：

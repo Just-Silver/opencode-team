@@ -37,7 +37,8 @@ JSX 只在 `view/*.tsx` 中出现。
   显式 import `@opentui/solid`、`solid-js`、`@opencode/plugin/tui`，由宿主的运行时改写指向宿主实例，
   插件侧不再需要本地副本。
 - `@opentui/core`、`@opentui/solid`、`solid-js` 保持 **optional** peerDependencies：npm 不会安装
-  副本；一旦装出 0.9.x 等不同 minor，会与宿主的 0.8.x 并存并破坏响应式。
+  副本。OpenTUI 的可选依赖范围覆盖 0.8.4 和 0.9.x，避免已有 0.9.x 的项目安装时报 `ERESOLVE`。
+  同一宿主内仍应只使用一套运行时，混用不同实例会破坏响应式。
 - `view/team.ts` 不依赖 TUI 渲染；界面之外的 RPC 和状态来源语义也由 [Desktop](./team-gui.md) 复用。
 
 ## 构建

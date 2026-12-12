@@ -83,7 +83,7 @@ Build，GUI SDK 没有公开接口改写这个选择，插件不修改桌面设�
 按 [OpenCode 官方 GUI 文档](https://opencode.ai/docs/build/plugins/gui)，使用
 `@opencode/plugin/gui/vite` 的 `gui()` 预设编译 Solid DOM 为单文件 CommonJS。宿主提供 GUI SDK、
 Solid 与 Effect 等共享模块，由预设设为 external；不安装第二套运行时。开发时按 `@opencode/plugin`
-2.4.3 的类型与构建接口验证；GUI SDK 为实验性，较旧宿主的加载与 API 兼容性不保证。
+2.5.1 的类型与构建接口验证；GUI SDK 为实验性，较旧宿主的加载与 API 兼容性不保证。
 
 npm `./gui-experimental` 解析到 `dist/gui-experimental.cjs`；本地目录按 SDK 回退规则读取插件
 目录根的 `gui-experimental.cjs`。两份文件由同一次构建生成，发布只随包收录 `dist/` 下的 GUI。

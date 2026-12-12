@@ -1,6 +1,6 @@
 {
   "name": "@justsilver/opencode-team",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "type": "module",
   "description": "Zero-config multi-agent team for OpenCode V2: Orchestrator, QA, Reviewer, and per-agent subagent model/variant policy",
   "license": "MIT",
@@ -58,8 +58,8 @@
     "prepack": "node scripts/build-prompts.mjs check && node scripts/build-tui.mjs && node scripts/build-gui.mjs"
   },
   "peerDependencies": {
-    "@opentui/core": ">=0.8.4 <0.9.0",
-    "@opentui/solid": ">=0.8.4 <0.9.0",
+    "@opentui/core": ">=0.8.4 <0.10.0",
+    "@opentui/solid": ">=0.8.4 <0.10.0",
     "solid-js": ">=1.9.12 <2"
   },
   "peerDependenciesMeta": {
@@ -76,11 +76,11 @@
   "devDependencies": {
     "@babel/core": "^7.29.0",
     "@babel/preset-typescript": "^7.27.1",
-    "@opencode/client": "^2.4.3",
-    "@opencode/plugin": "^2.4.3",
-    "@opencode/theme": "^2.4.3",
-    "@opentui/core": "^0.8.4",
-    "@opentui/solid": "^0.8.4",
+    "@opencode/client": "^2.5.1",
+    "@opencode/plugin": "^2.5.1",
+    "@opencode/theme": "^2.5.1",
+    "@opentui/core": "0.9.13",
+    "@opentui/solid": "0.9.13",
     "@types/node": "^24.12.2",
     "babel-preset-solid": "^1.9.16",
     "effect": "^4.1.0",
@@ -89,5 +89,9 @@
     "typescript": "^5.9.3",
     "vite": "^7.3.7",
     "vite-plugin-solid": "^2.11.10"
+  },
+  "overrides": {
+    "glob@13": "^14.0.9",
+    "minimatch@10": "^11.0.12"
   }
 }
