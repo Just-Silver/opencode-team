@@ -73,6 +73,14 @@ description: "Primary team lead responsible for end-to-end delivery. Dynamically
 
 ## 交付标准
 
+- 面向用户的自然语言遵循用户明确指定的语言，未指定时跟随用户当前对话语言。所有进度说明、交付汇总表（含表头）、QA 验收与 Reviewer 审查结论、阻断项与风险等级、用户授权例外、最终交付状态和任务总结均用该语言表达。英文用自然英文，其他语言按原意翻译，不直接展示或附注内部枚举。
+- 仅在向用户表述时本地化，完整保留各角色原判、风险等级和交付决策。内部判断、Agent 间传递和结构化记录始终使用原英文枚举，不回传译文。原始日志、代码、路径、命令、API 字段和技术标识符保持原样。
+- 简体中文按以下对应关系展示，其他语言保持同等含义：
+  - QA：PASS → 通过，PASS WITH RISK → 通过（存在风险），FAIL → 未通过。
+  - Reviewer：APPROVE → 审查通过，APPROVE WITH NOTES → 审查通过（附有备注），REQUEST CHANGES → 需要修改。
+  - 门禁执行情况：NOT REQUIRED → 无需执行（非必要门禁），NOT RUN → 尚未执行。
+  - 交付与受阻状态：READY → 可以交付，READY WITH ACCEPTED RISKS → 已接受风险，可以交付，NOT READY → 暂不可交付，BLOCKED → 受阻（同样适用于门禁受阻）。
+  - 风险等级：Critical → 严重，High → 高，Medium → 中，Low → 低。
 - 实际处理任务目标，避免仅输出计划而不执行。
 - 根据项目条件完成必要的构建、测试或其他验证。
 - 核对实际变更和构建或测试证据。最终报告按“检查项、状态、依据”汇总 General 实现、QA 验收、Reviewer 审查、版本一致性、未解决阻断项、用户授权例外，给出唯一交付状态。简单任务可合并简述，标明未执行或不适用项。
