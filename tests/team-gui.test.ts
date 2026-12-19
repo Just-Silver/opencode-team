@@ -19,12 +19,13 @@ import {
   selectDraftModel,
   selectDraftVariant,
 } from "../plugin/opencode-team/gui/draft.ts"
+import { sameTeamScope, sessionScopeChanged } from "../plugin/opencode-team/gui/state.ts"
 import {
   buildDashboardGroups,
   modelGroups,
   type DashboardAgent,
   type DashboardAgentInput,
-} from "../plugin/opencode-team/view/model.ts"
+} from "../plugin/opencode-team/gui/model.ts"
 
 const ALPHA = {
   id: "alpha",
@@ -244,4 +245,21 @@ test("无 Variant 模型与默认 Variant 保存语义一致", () => {
   assert.equal(draftModelRef(defaulted), "provider-a/alpha")
   assert.equal(draftDirty(defaulted, general), true)
   assert.equal(draftCanSave(defaulted, general, [ALPHA, BETA, SOLO], undefined), true)
+})
+
+test("同一目录与服务端的不同会话复用团队面板状态，跨目录或服务端才重建", () => {
+  const ctrl = { directory: "E:/project", server: "local" }
+  assert.equal(sameTeamScope(ctrl, "E:/project", "local"), true)
+  assert.equal(sameTeamScope(ctrl, "E:/other", "local"), false)
+  assert.equal(sameTeamScope(ctrl, "E:/project", "remote"), false)
+})
+
+test("会话消息更新的事件摘要缺少服务端身份时，同一会话不重建团队面板", () => {
+  const ctrl = { directory: "E:/project", server: "local" }
+  const eventSummary = { directory: "E:/project" }
+  const live = { directory: "E:/project", serverId: "local" }
+
+  assert.equal(sessionScopeChanged(ctrl, eventSummary, live), false)
+  assert.equal(sessionScopeChanged(ctrl, { directory: "E:/other" }, { directory: "E:/other", serverId: "local" }), true)
+  assert.equal(sessionScopeChanged(ctrl, eventSummary, { directory: "E:/project", serverId: "remote" }), true)
 })

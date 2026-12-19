@@ -3,7 +3,6 @@ import { test } from "node:test"
 import {
   LEGACY_PLUGIN,
   NPM_PLUGIN,
-  artifactState,
   globalConfigCandidates,
   localEntry,
   planConfig,
@@ -72,18 +71,6 @@ test("Windows 风格仓库路径被规范化为正斜杠", () => {
     localEntry("E:\\repo\\opencode-team").package,
     "E:/repo/opencode-team/plugin/opencode-team",
   )
-})
-
-test("缺少产物时判定为需要构建", () => {
-  assert.equal(artifactState({ bundleMtime: undefined, sourceMtimes: [1] }).stale, true)
-})
-
-test("源码比产物新时判定为需要构建", () => {
-  assert.equal(artifactState({ bundleMtime: 10, sourceMtimes: [11] }).stale, true)
-})
-
-test("产物不旧于源码时不需要构建", () => {
-  assert.equal(artifactState({ bundleMtime: 10, sourceMtimes: [9, 10] }).stale, false)
 })
 
 test("配置候选按 XDG 优先，且 json 先于 jsonc", () => {

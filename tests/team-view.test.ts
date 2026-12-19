@@ -300,29 +300,71 @@ async function harness(input: HarnessInput) {
     },
   }
 
-  const desktopClient: Parameters<typeof desktopTeam>[0] = {
-    rpc: ctx.client.rpc,
-    agent: {
-      list: async ({ location } = {}) => ({
-        location,
-        data: ctx.data.location.agent.list(location),
-      }),
+  const rpcResponse = (output: unknown) => ({
+    ok: true,
+    status: 200,
+    json: { output },
+    text: JSON.stringify({ output }),
+  })
+  const desktopServer: Parameters<typeof desktopTeam>[0] = {
+    RequestAsync: async (method, path, _body, options) => {
+      assert.equal(method, "GET")
+      const location = options ?? {}
+      if (path === "/api/agent") {
+        return {
+          ok: true,
+          status: 200,
+          json: { data: ctx.data.location.agent.list(location) },
+          text: "",
+        }
+      }
+      if (path === "/api/model") {
+        return {
+          ok: true,
+          status: 200,
+          json: { data: ctx.data.location.model.list(location) },
+          text: "",
+        }
+      }
+      if (path === "/api/provider") {
+        return {
+          ok: true,
+          status: 200,
+          json: { data: ctx.data.location.provider.list(location) },
+          text: "",
+        }
+      }
+      throw new Error(`unexpected GET ${path}`)
     },
-    model: {
-      list: async ({ location } = {}) => ({
-        location,
-        data: ctx.data.location.model.list(location),
-      }),
+    RpcAsync: async (rpcId, method, payload, options) => {
+      assert.equal(rpcId, "opencode-team")
+      const location = options ?? {}
+      if (method === "getTeamPolicy") {
+        calls.getLocations.push(location)
+        if (input.getThrows !== undefined) throw input.getThrows
+        return rpcResponse(await handlers.getTeamPolicy(payload))
+      }
+      if (method === "setAgentModel") {
+        calls.setLocations.push(location)
+        return rpcResponse(await handlers.setAgentModel(payload))
+      }
+      if (method === "setDefaultAgent") {
+        calls.setLocations.push(location)
+        return rpcResponse(await handlers.setDefaultAgent(payload))
+      }
+      if (method === "setModelFavorite") {
+        calls.setLocations.push(location)
+        return rpcResponse(await handlers.setModelFavorite(payload))
+      }
+      if (method === "setAgentModels") {
+        calls.setLocations.push(location)
+        return rpcResponse(await handlers.setAgentModels(payload))
+      }
+      throw new Error(`unexpected RPC method ${method}`)
     },
-    provider: {
-      list: async ({ location } = {}) => ({
-        location,
-        data: ctx.data.location.provider.list(location),
-      }),
-    },
-  }
+  } as Parameters<typeof desktopTeam>[0]
 
-  return { ctx, calls, storage, handlers, desktopClient }
+  return { ctx, calls, storage, handlers, desktopServer }
 }
 
 test("批量保存只在服务端确认全部目标已更新时返回成功", async () => {
@@ -371,11 +413,11 @@ test("Desktop 从会话目录读取宿主定义与团队策略，和 TUI 共用�
   const agents = AGENTS.map((agent) => agent.id === "qa"
     ? { ...agent, model: { providerID: "provider-b", id: "beta" }, system: "生效的 QA Prompt" }
     : agent)
-  const { ctx, calls, desktopClient } = await harness({
+  const { ctx, calls, desktopServer } = await harness({
     agents,
     policy: { qa: "provider-a/alpha#high", removed: "provider-b/beta" },
   })
-  const desktop = desktopTeam(desktopClient, CURRENT_LOCATION)
+  const desktop = desktopTeam(desktopServer, CURRENT_LOCATION)
   const loaded = await desktop.load()
   assert.equal(loaded.kind, "ready")
   if (loaded.kind !== "ready") return
@@ -408,10 +450,10 @@ test("Desktop 从会话目录读取宿主定义与团队策略，和 TUI 共用�
 })
 
 test("Desktop 不写入主代理和不可用 Agent，拒绝服务端判定无效的模型和 Variant", async () => {
-  const { desktopClient, calls, storage } = await harness({
+  const { desktopServer, calls, storage } = await harness({
     policy: { removed: "provider-a/alpha" },
   })
-  const desktop = desktopTeam(desktopClient, CURRENT_LOCATION)
+  const desktop = desktopTeam(desktopServer, CURRENT_LOCATION)
   assert.equal((await desktop.save(dashboardAgent("orchestrator"), "provider-a/alpha")).saved, false)
   assert.equal((await desktop.save(dashboardAgent("removed", { removed: "provider-a/alpha" }), "provider-a/alpha")).saved, false)
   assert.deepEqual(calls.setLocations, [])
@@ -437,8 +479,8 @@ test("Desktop 显式阻止损坏、冲突、缺钩子及 Server RPC 未注册的
     [{ getThrows: Object.assign(new Error("Unknown RPC method"), { type: "rpc.method_not_found" }) }, /Server 插件/],
   ]
   for (const [input, reason] of options) {
-    const { desktopClient, calls } = await harness(input)
-    const result = await desktopTeam(desktopClient, CURRENT_LOCATION).load()
+    const { desktopServer, calls } = await harness(input)
+    const result = await desktopTeam(desktopServer, CURRENT_LOCATION).load()
     assert.equal(result.kind, "blocked")
     if (result.kind === "blocked") assert.match(result.message, reason)
     assert.deepEqual(calls.agentListLocations, [])
@@ -446,8 +488,8 @@ test("Desktop 显式阻止损坏、冲突、缺钩子及 Server RPC 未注册的
 })
 
 test("Desktop 缺少会话目录时不会读取或写入服务端的默认目录", async () => {
-  const { desktopClient, calls } = await harness({})
-  const desktop = desktopTeam(desktopClient, {})
+  const { desktopServer, calls } = await harness({})
+  const desktop = desktopTeam(desktopServer, {})
   const loaded = await desktop.load()
   assert.equal(loaded.kind, "blocked")
   if (loaded.kind === "blocked") assert.match(loaded.message, /项目目录/)
@@ -457,8 +499,8 @@ test("Desktop 缺少会话目录时不会读取或写入服务端的默认目录
 })
 
 test("Desktop 在模型目录读取失败时仍可清除覆盖，Agent 列表失败时不得伪造定义", async () => {
-  const { desktopClient } = await harness({ policy: { qa: "provider-a/alpha" }, modelsListError: true })
-  const desktop = desktopTeam(desktopClient, CURRENT_LOCATION)
+  const { desktopServer } = await harness({ policy: { qa: "provider-a/alpha" }, modelsListError: true })
+  const desktop = desktopTeam(desktopServer, CURRENT_LOCATION)
   const loaded = await desktop.load()
   assert.equal(loaded.kind, "ready")
   if (loaded.kind !== "ready") return
@@ -467,28 +509,58 @@ test("Desktop 在模型目录读取失败时仍可清除覆盖，Agent 列表失
   assert.equal((await desktop.save(dashboardAgent("qa", loaded.data.overrides), null)).saved, true)
 
   const unavailable = await harness({ agentsListError: true })
-  const blocked = await desktopTeam(unavailable.desktopClient, CURRENT_LOCATION).load()
+  const blocked = await desktopTeam(unavailable.desktopServer, CURRENT_LOCATION).load()
   assert.equal(blocked.kind, "blocked")
   if (blocked.kind === "blocked") assert.match(blocked.message, /无法读取 Agent 列表/)
 })
 
 test("Desktop 不把未确认覆盖的 RPC 回复显示成保存成功", async () => {
-  const { desktopClient } = await harness({})
-  const rpc = desktopClient.rpc
-  desktopClient.rpc = ((definition) => ({
-    ...rpc(definition),
-    setAgentModel: async () => ({ ok: true, supported: true, models: {} }),
-  })) as typeof rpc
-  const saved = await desktopTeam(desktopClient, CURRENT_LOCATION).save(
+  const { desktopServer } = await harness({})
+  const rpc = desktopServer.RpcAsync
+  desktopServer.RpcAsync = async (rpcId, method, payload, options) => {
+    if (method === "setAgentModel") {
+      return {
+        ok: true,
+        status: 200,
+        json: { output: { ok: true, supported: true, models: {} } },
+        text: "",
+      }
+    }
+    return rpc(rpcId, method, payload, options)
+  }
+  const saved = await desktopTeam(desktopServer, CURRENT_LOCATION).save(
     dashboardAgent("qa"), "provider-a/alpha#low",
   )
   assert.equal(saved.saved, false)
   assert.match(saved.message, /未返回已确认/)
 })
 
+test("Desktop 批量保存未确认全部目标时不能显示成功", async () => {
+  const { desktopServer } = await harness({})
+  const agents = [
+    dashboardAgent("qa"),
+    dashboardAgent("reviewer"),
+  ]
+  const rpc = desktopServer.RpcAsync
+  desktopServer.RpcAsync = async (rpcId, method, payload, options) => {
+    if (method === "setAgentModels") {
+      return {
+        ok: true,
+        status: 200,
+        json: { output: { ok: true, supported: true, models: { qa: "provider-a/alpha" } } },
+        text: "",
+      }
+    }
+    return rpc(rpcId, method, payload, options)
+  }
+  const saved = await desktopTeam(desktopServer, CURRENT_LOCATION).saveBatch(agents, "provider-a/alpha")
+  assert.equal(saved.saved, false)
+  assert.match(saved.message, /未返回已确认/)
+})
+
 test("Desktop 默认主代理开关写入同一策略，不改变已有模型覆盖", async () => {
-  const { ctx, desktopClient } = await harness({ policy: { qa: "provider-a/alpha" } })
-  const desktop = desktopTeam(desktopClient, CURRENT_LOCATION)
+  const { ctx, desktopServer } = await harness({ policy: { qa: "provider-a/alpha" } })
+  const desktop = desktopTeam(desktopServer, CURRENT_LOCATION)
   assert.equal((await desktop.setDefault(true)).defaultAgent, true)
   const tui = await loadTeamDashboard(ctx, CURRENT_LOCATION)
   assert.equal(tui.kind === "ready" && tui.data.defaultAgent, true)
@@ -497,8 +569,8 @@ test("Desktop 默认主代理开关写入同一策略，不改变已有模型覆
 })
 
 test("Desktop 收藏写入同一策略，TUI 打开面板即可读到", async () => {
-  const { ctx, desktopClient } = await harness({ policy: { qa: "provider-a/alpha" } })
-  const desktop = desktopTeam(desktopClient, CURRENT_LOCATION)
+  const { ctx, desktopServer } = await harness({ policy: { qa: "provider-a/alpha" } })
+  const desktop = desktopTeam(desktopServer, CURRENT_LOCATION)
   const saved = await desktop.favorite("provider-a/alpha", true)
   assert.equal(saved.saved, true, JSON.stringify(saved))
   assert.deepEqual(saved.favorites, ["provider-a/alpha"])
@@ -510,6 +582,61 @@ test("Desktop 收藏写入同一策略，TUI 打开面板即可读到", async ()
   assert.deepEqual(cleared.favorites, [])
   const reloaded = await loadTeamDashboard(ctx, CURRENT_LOCATION)
   assert.deepEqual(reloaded.kind === "ready" && reloaded.data.favorites, [])
+})
+
+test("Desktop Rune 面板把未注册的 RPC 响应映射为明确提示", async () => {
+  const { desktopServer } = await harness({})
+  const rpc = desktopServer.RpcAsync
+  desktopServer.RpcAsync = async (rpcId, method, payload, options) => {
+    if (method === "getTeamPolicy") {
+      return {
+        ok: false,
+        status: 404,
+        json: { type: "rpc.method_not_found", message: "Unknown RPC method" },
+        text: "",
+        error: "Unknown RPC method",
+      }
+    }
+    return rpc(rpcId, method, payload, options)
+  }
+  const result = await desktopTeam(desktopServer, CURRENT_LOCATION).load()
+  assert.equal(result.kind, "blocked")
+  if (result.kind === "blocked") assert.match(result.message, /Server 插件/)
+})
+
+test("Desktop Rune 面板对远程会话把服务端键与目录一起传给 GET 与 RPC", async () => {
+  const scopes: Array<{ path?: string; options?: unknown }> = []
+  const server = {
+    RequestAsync: async (_method: string, path: string, _body: unknown, options: unknown) => {
+      scopes.push({ path, options })
+      if (path === "/api/agent") {
+        return { ok: true, status: 200, json: { data: [{ id: "general", name: "General", mode: "subagent" }] }, text: "" }
+      }
+      if (path === "/api/model") {
+        return { ok: true, status: 200, json: { data: [{ modelID: "beta", providerID: "provider-b", name: "Beta", type: "chat" }] }, text: "" }
+      }
+      return { ok: true, status: 200, json: { data: [{ id: "provider-b", name: "Provider B" }] }, text: "" }
+    },
+    RpcAsync: async (_rpcId: string, _method: string, _input: unknown, options: unknown) => {
+      scopes.push({ options })
+      return {
+        ok: true,
+        status: 200,
+        json: { output: { ok: true, supported: true, agentsSupported: true, defaultAgent: false, models: {}, favorites: [] } },
+        text: "",
+      }
+    },
+  } as unknown as Parameters<typeof desktopTeam>[0]
+  const loaded = await desktopTeam(server, { directory: "D:\\projects\\remote", server: "ssh:box" }).load()
+  assert.equal(loaded.kind, "ready")
+  if (loaded.kind === "ready") {
+    assert.deepEqual(loaded.data.models.map((model) => model.id), ["beta"])
+    assert.deepEqual(loaded.data.providers.map((provider) => provider.id), ["provider-b"])
+  }
+  assert.equal(scopes.length, 4)
+  for (const scope of scopes) {
+    assert.deepEqual(scope.options, { directory: "D:\\projects\\remote", server: "ssh:box" })
+  }
 })
 
 test("面板按团队范围分组：保留 Orchestrator 与所有可见子代理，排除其他主代理和隐藏 Agent", () => {

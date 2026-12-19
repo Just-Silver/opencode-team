@@ -1,5 +1,3 @@
-import type { ModelInfo, ProviderInfo } from "@opencode/client"
-
 import {
   buildModelRef,
   parseModelRef,
@@ -9,7 +7,9 @@ import {
   variantsFor,
   type DashboardAgent,
   type ModelGroup,
-} from "../view/model.ts"
+  type ModelInfo,
+  type ProviderInfo,
+} from "./model.ts"
 
 /**
  * Desktop 模型编辑草稿：只绑定 Agent ID，与搜索、过滤和列表顺序无关。
@@ -270,5 +270,5 @@ export function providerFilterOptions(
   for (const model of models) seen.add(model.providerID)
   return [...seen]
     .map((providerID) => ({ value: providerID, label: providerLabel(providers, providerID) }))
-    .toSorted((left, right) => left.label.localeCompare(right.label) || left.value.localeCompare(right.value))
+    .sort((left, right) => left.label.localeCompare(right.label) || left.value.localeCompare(right.value))
 }

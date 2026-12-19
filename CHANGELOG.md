@@ -5,7 +5,23 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [0.3.0] - 2026-12-19
+
+### Changed
+
+- 按 OpenCode Desktop (Rune) GUI 插件契约 1.22 重写 Desktop 界面：改用 `plugin.toml` + Psychoscript
+  声明式 UI，通过宿主 `Sessions`/`Server` 服务读取会话目录、Agent/模型/Provider 目录与团队 RPC；
+  `./gui-experimental` 直接指向 `plugin.toml`，不再发布旧 Electron `.cjs` bundle，Desktop GUI 无需构建。
+  Server 与 TUI 入口、策略/RPC 行为保持不变。
+- Desktop 模型收藏按钮改用空心/实心星图标区分收藏状态。
+
+### Fixed
+
+- 修复 Team 面板在发送/撤回消息、工具执行结束以及进入/退出子代理页面时闪烁或重复加载的问题。
+- 修复 Team 面板输入框与消息输入框之间焦点无法切换、输入光标异常闪烁的问题。
+- 修复 System Prompt 区域无法滚动的问题。
+- 修复 Desktop 批量修改模型从「选择 Agent」返回时丢失模型、Variant 与目标选择的问题。
+- 修复 Desktop 切换 Provider/「全部」筛选时未刷新收藏分组快照的问题。
 
 ## [0.2.12] - 2026-12-14
 

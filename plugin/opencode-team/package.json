@@ -1,0 +1,11 @@
+{
+  "name": "@justsilver/opencode-team",
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./server": "./index.ts",
+    "./tui": "./tui.ts",
+    "./rpc": "./rpc.ts",
+    "./gui-experimental": "./gui/plugin.toml"
+  }
+}

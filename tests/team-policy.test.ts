@@ -973,8 +973,14 @@ test("宿主不能重载 Agent 时 Desktop 显示默认偏好已保存但需要�
   const storage = fakeStorage(enabledPolicy({ general: "provider-a/model-a" }))
   const { handlers } = await register({ storage, models: CATALOG })
   const desktop = desktopTeam({
-    rpc: () => handlers,
-  } as Parameters<typeof desktopTeam>[0], { directory: "D:\\projects\\demo" })
+    RequestAsync: async () => ({ ok: false, status: 404, text: "", error: "unexpected request" }),
+    RpcAsync: async (rpcId, method, input) => {
+      assert.equal(rpcId, "opencode-team")
+      const handler = (handlers as unknown as Record<string, (value: unknown) => Promise<unknown>>)[method]
+      assert.equal(typeof handler, "function")
+      return { ok: true, status: 200, json: { output: await handler(input) }, text: "" }
+    },
+  } as unknown as Parameters<typeof desktopTeam>[0], { directory: "D:\\projects\\demo" })
 
   const result = await desktop.setDefault(true)
   assert.equal(result.saved, true)

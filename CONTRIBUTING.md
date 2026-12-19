@@ -8,7 +8,9 @@
 
 - Node ≥ 24；Server 源码由宿主直接加载，测试使用 Node 原生类型擦除，无 npm 运行时依赖。
 - TUI 入口发布前需要 `npm run build:tui`（`prepack` 自动执行）；本地目录调试加载源码，不需要构建。
-- `npm install --no-package-lock` 安装类型检查与界面构建所需依赖；Node 单测、本地 Server 与 TUI 加载不需要这些依赖。
+- Desktop 界面按 OpenCode Desktop (Rune) 契约 1.22 提供 `plugin.toml` + Psychoscript 源码，
+  宿主直接加载，开发与发布都不需要构建。
+- `npm install --no-package-lock` 安装类型检查、测试与 TUI 构建所需依赖；Node 单测、本地 Server 与 TUI 加载不需要这些依赖。
 - Prompt 生成物按字节校验；`.gitattributes` 让 Windows 检出时也保留其 LF。
 - 源码在 `plugin/opencode-team/`，模块划分与数据流见 [TUI Dashboard](docs/team-tui.md)；
   Desktop 架构见 [Desktop GUI](docs/team-gui.md)；
@@ -33,16 +35,16 @@
 npm run dev:prepare
 ```
 
-它依次做四件事：定位全局配置（`OPENCODE_CONFIG` 优先，否则 `~/.config/opencode/opencode.json(c)`）、
+它依次做三件事：定位全局配置（`OPENCODE_CONFIG` 优先，否则 `~/.config/opencode/opencode.json(c)`）、
 检查冲突（旧包、npm 项与本地目录并存、路径指向仓库根）、把 npm 项改写为本地目录并在写入前
-备份为 `.bak`、按需重建 Desktop GUI 产物。已就绪时不做任何写入，可重复执行。
+备份为 `.bak`。已就绪时不做任何写入，可重复执行。Desktop GUI 由 Rune 宿主直接读取本地插件目录中的
+`plugin.toml` 与源码，不需要预构建产物。
 
-- `--check` 只报告不写盘；`--no-build` 跳过构建；`--verify` 追加类型检查与单测；`--json` 输出机器可读结果。
+- `--check` 只报告不写盘；`--verify` 追加类型检查与单测；`--json` 输出机器可读结果。
 - 冲突以非 0 退出并列出原因，脚本不会自行删除任何插件项；重复或畸形的 `plugins` 同样报冲突，
   不会生成第二个同名键。
 - 改写前把原文件备份为同目录的 `<配置文件>.bak`（配置原本不存在时不生成）；无改动时不写盘，
   也不会覆盖备份。回滚时用该文件覆盖回去。
-- 先构建成功才写配置，构建失败不会留下已切换的配置。
 - 改完必须完全退出并重启客户端；TUI 入口只在启动时加载。
 
 ## 开发后收尾
@@ -101,41 +103,44 @@ npm run dev:cleanup
   `exports` 就按包导出解析（本仓库的 `./tui` 会落到 `dist/tui.js`，需要先构建）；没有
   `package.json` 才按根目录约定文件名 `index`（server）与 `tui`（TUI 源码）加载。指到
   `plugin/opencode-team` 时 Server 与 TUI 会加载源码。依据见 `packages/plugin/src/host.ts` 的 `resolve()`。
-- 同一个本地目录可加载 Desktop GUI：先运行 `npm run build:gui`，构建会生成 npm 用的
-  `dist/gui-experimental.cjs`，并同步为本地目录入口 `plugin/opencode-team/gui-experimental.cjs`。
-  用 `npm run watch:gui` 可以在开发时持续构建。支持 GUI 热重载的 Desktop 会重新读取生成物；
-  仅改 `.tsx` 不运行构建不会生效，GUI 重载也不会重启 Server 插件。
+- 同一个本地目录可加载 Desktop GUI：`plugin/opencode-team/package.json` 的 exports 把
+  `./gui-experimental` 指向 `./gui/plugin.toml`，宿主按 Rune 契约 1.22 直接读取清单和源码，无需构建。
+  需要开发热重载时使用 `opencode-desktop --plugin-hot`（或开发构建的保存重载）；GUI 重载不会重启 Server 插件。
+  首次以本地目录或包安装加载第三方 GUI 时，宿主会按文件哈希请求信任并列出 `server-rpc` 能力。
 - TUI 入口更新后完全退出并重新启动客户端；TUI 入口只在启动时加载，不存在热更新。
 - 要让用户拿到改动，只能按「npm 分发」升版本发布，不能在本地验证通过后假定已生效。
 
 ## 验证
 
 自动验证命令与执行要求维护在 [AGENTS.md](AGENTS.md#验证要求)，不要在别处复制一份。
-CI 与 Release 工作流执行同一组检查：版本一致性、角色提示词同步、类型检查、单测、三端构建预检
+CI 与 Release 工作流执行同一组检查：版本一致性、角色提示词同步、类型检查、单测、构建与 GUI 契约预检
 （`npm run bundle:check`）、`npm pack --dry-run`。
 真实 TUI 与 Desktop 的交互、尺寸与视觉由人工验收，不提交临时渲染测试、探针和截图。
 
 ## npm 分发
 
-版本单一来源为 `package.json`；发布前同步 CHANGELOG 并完成上述验证。
-`publishConfig.tag = next`，npm 包白名单为插件源码、预编译的 `dist/**/*.js`、`dist/**/*.cjs` 与 CHANGELOG；
-README、LICENSE 由 npm 自动收录。
+版本单一来源为 `package.json`；发布前同步 CHANGELOG、`plugin/opencode-team/gui/plugin.toml` 的 `version`
+并完成上述验证（`check:gui` 会校验两处版本一致）。
+`publishConfig.tag = next`，npm 包白名单为插件源码、`plugin/opencode-team/gui`（`plugin.toml`、源码与图标）、
+预编译的 `dist/**/*.js` 与 CHANGELOG；README、LICENSE 由 npm 自动收录。
 
 TUI 必须发布预编译产物：npm 插件位于 `node_modules`，宿主不会转换该路径下的 `.tsx`
 （anomalyco/opencode#39986），保留 JSX 会出现“首帧渲染后不重绘”或“找不到 `@opentui/solid`”。
-`prepack` 会先校验角色提示词生成物（`npm run check:prompts`），再构建 TUI 和 GUI；
-`exports["./tui"]` 指向 `dist/tui.js`，构建细节见 [TUI Dashboard](docs/team-tui.md#构建)。
-Desktop 的 `exports["./gui-experimental"]` 指向单文件 `dist/gui-experimental.cjs`，
-构建要求见 [Desktop GUI](docs/team-gui.md#构建与加载)。
+`prepack` 会先校验角色提示词生成物（`npm run check:prompts`），再构建 TUI，最后用
+`npm run check:gui` 校验 GUI 清单、能力、目录大小与导出；`exports["./tui"]` 指向 `dist/tui.js`，
+构建细节见 [TUI Dashboard](docs/team-tui.md#构建)。
+Desktop 的 `exports["./gui-experimental"]` 指向 `plugin/opencode-team/gui/plugin.toml`，
+按 Rune 插件契约直接加载源码，校验规则见 [Desktop GUI](docs/team-gui.md#打包类型与加载)。
 
 `@opentui/core`、`@opentui/solid`、`solid-js` 声明为 **optional** peerDependencies
 （`peerDependenciesMeta`）：编译产物用普通 import 引用它们，宿主的运行时改写会指向宿主实例，
 npm 不应再装一份副本。发版后装到空目录，确认 `node_modules` 里只有 `@justsilver/opencode-team`，
-并且 tarball 含 `dist/tui.js` 和 `dist/gui-experimental.cjs`。
+并且 tarball 含 `dist/tui.js` 与 `plugin/opencode-team/gui/plugin.toml`。
 
 发版规则：
 
-- **版本号必须先向用户确认**，再改 `package.json` 与 `CHANGELOG.md`；两者顶部必须一致。
+- **版本号必须先向用户确认**，再改 `package.json`、`plugin/opencode-team/gui/plugin.toml` 与 `CHANGELOG.md`；
+  三处版本必须一致。
 - 不复用已发布或已撤回的版本号；`0.0.0-stage` 这类占位版本不影响安装。
 - 版本已存在于 registry 时工作流直接失败，不会建 tag 或 GitHub Release；如果 npm 已发布但 tag/Release
   缺失，需要手动补建。
@@ -160,15 +165,15 @@ npm 不应再装一份副本。发版后装到空目录，确认 `node_modules` 
 ### 发版清单
 
 1. 确定版本号（维护者决定）：beta 用 `X.Y.Z-beta.N`，正式版去掉后缀。
-2. 改 `package.json` 与 `CHANGELOG.md` 顶部并保持一致；用户可见变化写进对应章节。
+2. 改 `package.json`、`plugin/opencode-team/gui/plugin.toml` 与 `CHANGELOG.md` 顶部并保持一致；用户可见变化写进对应章节。
 3. **发布前先运行 `npm run build:prompts`** 重新生成角色提示词；产物有变化就一并提交，再运行
    `npm run check:prompts` 确认同步。然后本地跑完 [验证要求](AGENTS.md#验证要求)；
-   TUI 与 Desktop 构建必须通过，生成的 bundle 不提交。
+   TUI 构建与 GUI 插件检查必须通过，生成的 bundle 不提交。
 4. 提交并推 `main`，等 CI 全绿。
 5. beta：推 `vX.Y.Z-beta.N` tag，自动发到 `next`；正式版：Actions → Release → Run workflow，
    勾 `publish` + `stable`，发到 `latest`。
-6. 发布后核对 `npm view @justsilver/opencode-team dist-tags`、tarball 含两个界面 bundle、空目录安装后
-   `node_modules` 里只有插件本体。
+6. 发布后核对 `npm view @justsilver/opencode-team dist-tags`、tarball 含 TUI 构建产物与 GUI 的
+   `plugin/opencode-team/gui/plugin.toml`、空目录安装后 `node_modules` 里只有插件本体。
 7. 安装验收通过后才发正式版。已发布版本不可覆盖，出问题就递增 beta 序号重发。
 8. 本机插件缓存可能仍指向旧版本，必要时删除 `~/.cache/opencode/npm/@justsilver/opencode-team@next`
    再完全重启。

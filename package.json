@@ -1,6 +1,6 @@
 {
   "name": "@justsilver/opencode-team",
-  "version": "0.2.12",
+  "version": "0.3.0",
   "type": "module",
   "description": "Zero-config multi-agent team for OpenCode V2: Orchestrator, QA, Reviewer, and per-agent subagent model/variant policy",
   "license": "MIT",
@@ -27,14 +27,14 @@
     ".": "./plugin/opencode-team/index.ts",
     "./server": "./plugin/opencode-team/index.ts",
     "./tui": "./dist/tui.js",
-    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./gui-experimental": "./plugin/opencode-team/gui/plugin.toml",
     "./rpc": "./plugin/opencode-team/rpc.ts"
   },
   "files": [
     "plugin/**/*.ts",
     "plugin/**/*.tsx",
+    "plugin/opencode-team/gui",
     "dist/**/*.js",
-    "dist/**/*.cjs",
     "CHANGELOG.md"
   ],
   "publishConfig": {
@@ -46,16 +46,15 @@
   },
   "scripts": {
     "test": "node --test",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.gui.json",
+    "typecheck": "tsc --noEmit && tsc -p plugin/opencode-team/gui/tsconfig.json",
     "build:prompts": "node scripts/build-prompts.mjs gen",
     "check:prompts": "node scripts/build-prompts.mjs check",
     "build:tui": "node scripts/build-tui.mjs",
-    "build:gui": "node scripts/build-gui.mjs",
-    "watch:gui": "node scripts/build-gui.mjs --watch",
+    "check:gui": "node scripts/check-gui-plugin.mjs",
     "dev:prepare": "node scripts/dev-prepare.mjs",
     "dev:cleanup": "node scripts/dev-cleanup.mjs",
-    "bundle:check": "esbuild plugin/opencode-team/index.ts --bundle --platform=node --format=esm --outfile=dist/team-server.js && esbuild plugin/opencode-team/tui.ts --bundle --platform=node --format=esm --jsx=automatic --jsx-import-source=@opentui/solid --external:@opencode/plugin/tui --external:@opentui/core --external:@opentui/solid --external:solid-js --outfile=dist/team-tui.js && node scripts/build-gui.mjs && node scripts/check-gui-bundle.mjs",
-    "prepack": "node scripts/build-prompts.mjs check && node scripts/build-tui.mjs && node scripts/build-gui.mjs"
+    "bundle:check": "esbuild plugin/opencode-team/index.ts --bundle --platform=node --format=esm --outfile=dist/team-server.js && esbuild plugin/opencode-team/tui.ts --bundle --platform=node --format=esm --jsx=automatic --jsx-import-source=@opentui/solid --external:@opencode/plugin/tui --external:@opentui/core --external:@opentui/solid --external:solid-js --outfile=dist/team-tui.js && node scripts/check-gui-plugin.mjs",
+    "prepack": "node scripts/build-prompts.mjs check && node scripts/build-tui.mjs && node scripts/check-gui-plugin.mjs"
   },
   "peerDependencies": {
     "@opentui/core": ">=0.8.4 <0.10.0",
@@ -76,9 +75,9 @@
   "devDependencies": {
     "@babel/core": "^7.29.0",
     "@babel/preset-typescript": "^7.27.1",
-    "@opencode/client": "^2.5.1",
-    "@opencode/plugin": "^2.5.1",
-    "@opencode/theme": "^2.5.1",
+    "@opencode/client": "^2.6.4",
+    "@opencode/plugin": "^2.6.4",
+    "@opencode/theme": "^2.6.4",
     "@opentui/core": "0.9.13",
     "@opentui/solid": "0.9.13",
     "@types/node": "^24.12.2",
@@ -86,9 +85,7 @@
     "effect": "^4.1.0",
     "esbuild": "^0.28.2",
     "solid-js": "^1.9.17",
-    "typescript": "^5.9.3",
-    "vite": "^7.3.7",
-    "vite-plugin-solid": "^2.11.10"
+    "typescript": "^5.9.3"
   },
   "overrides": {
     "glob@13": "^14.0.9",

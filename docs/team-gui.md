@@ -1,107 +1,110 @@
-<!-- 职责：Desktop GUI 入口与构建、会话绑定、状态共享、SDK 限制与人工验收；不写：安装教程、模型存储契约、发布流程。 -->
+<!-- 职责：Desktop GUI（OpenCode Desktop / Rune 插件契约 1.22）入口、数据绑定、状态共享、界面结构与人工验收；不写：安装教程、模型存储契约、发布流程。 -->
 
 # Desktop GUI
 
-Desktop 窗口用官方 `@opencode/plugin/gui` 注册 `Panel`、`Slot`、`MenuItem` 和 `Style`，不运行独立应用、
-不启动本地网页或服务，也不在 Electron 主进程执行插件代码。`gui-experimental.tsx` 默认导出
-`Plugin.define`；插件 ID 由宿主沿用 Server 插件 ID，GUI 不注册第二个 Server。
+Desktop 界面按 [Rune 桌面 GUI 插件契约](./rune-desktop-gui-plugin.md)（契约 `1.22`）实现，`plugin.toml` +
+Psychoscript 源码直接加载，不需要构建产物、Solid 运行时或 Electron 主进程。插件目录为
+`plugin/opencode-team/gui/`：`plugin.toml` 声明 ID `opencode-team`、`entry = "init.ts"` 与唯一特权能力
+`server-rpc`；其余模块为纯 TypeScript 的模型/草稿/策略/界面代码。没有 `app` 半部、`[[stores]]`、Desktop
+命令、斜杠命令或快捷键，也不依赖其他插件。
 
-会话标题行的「团队管理」图标通过 `session.header` 提供，右侧标签栏的「+」菜单通过
-`session.panel` 提供 Team。两处都使用同一标签键，已有标签会被选中，不会重复创建。
-面板只列出当前会话已打开的 Team 标签，不主动打开或固定。
-标签和宽度由宿主管理；初始宽度建议不限制用户拖动后的宽度。无 Desktop 命令、斜杠命令或快捷键，
-不依赖其他插件；TUI `/team` 不变。
+入口 `init.ts` 用 `plugin.defineWindow` 注册：
 
-面板内容沿用 [TUI Dashboard](./team-tui.md) 的数据与语义：同一标签内左侧常驻 Agent 列表，
-右侧在原位切换 Agent 详情与模型配置，不再整页替换。列表行依次为 Agent 名称、模型名与思考强度、
-Provider；模型名过长时省略，思考强度保持可见。默认代理设置与 Agent 搜索固定在列表上方；
-配置区顶部、候选卡片、搜索与 Provider 筛选固定，只有模型列表占满剩余空间并滚动。
-容器变窄时上下排列，极矮时由面板整体滚动，保证按钮可达；正常尺寸不存在双重滚动。
+- 会话侧栏面板 `team`（标题 `Team`，宽 740，`launcher: false`，移动窄屏入口 `mobile kind: menu`）。
+- `session.header` 槽位中的「团队管理」图标按钮与 `session.panel` 菜单项，二者都通过
+  `Layout.OpenPanel("team", { sessionId })` 打开同一个标签；已存在时复用选中，不重复创建。
+- 自定义图标 `icons/team.svg`；面板、按钮和菜单均使用语义颜色 token，不注入 CSS。
 
-模型配置使用显式的 Desktop 草稿：草稿按 Agent ID 绑定，基于完整有效模型目录解析，搜索与
-Provider 筛选只改变可见列表，不覆盖候选或 Variant。主代理只读；不可用 Agent 只能清除旧覆盖；
-目录失败时不能保存新模型但可清除；失效模型与已移除 Variant 都会明确提示，不静默改写。
-收藏是乐观更新：点击立即切换星标并在后台保存，失败回滚并提示；当前列表不因收藏重排，
-清空搜索、切换筛选或重新进入编辑器时才按最新收藏刷新。搜索行右侧的刷新按钮可随时按最新收藏
-重建分组，有未刷新的收藏时图标高亮，搜索词与滚动位置保持不变。取消收藏会立即从收藏分组移除
-并回到原 Provider 分组；收藏成功后状态行提示可切到「收藏」筛选查看。Provider 筛选的「全部」
-使用非空值，收起状态始终显示标签。
-Agent 详情中的权限摘要与 System Prompt 默认展开，仍可手动折叠。
-存在未保存改动时切换 Agent、返回或取消，会打开面板内的离开确认（宿主按钮），提供「继续编辑」
-「放弃更改」「保存并离开」；Esc 或点击遮罩等同继续编辑。只有服务端确认成功后「保存并离开」
-才切换目标，失败时停留在原配置。
-清除团队覆盖使用独立确认，不与未保存草稿合并成其他写入；失败不关闭确认区，
-成功后保留当前编辑视图，存在未保存草稿时保留并提示，不随清除动作丢弃。
+面板只展示当前路由会话的数据；关闭标签时销毁该窗口的数据控制器并丢弃未完成回执；重新打开或手动刷新
+重新读取。TUI `/team` 与 Server 策略逻辑不变。
 
-「批量修改模型」复用单代理的模型列表、搜索、Provider 筛选、思考强度和收藏。若当前单代理有
-未保存草稿，先走相同的离开确认。批量模式不预选子代理，可搜索或全选当前结果，筛选不会丢失选择；
-下一步按子代理纵向对照「当前模型 ↓ 新模型」，模型名和 Variant 随面板宽度换行，确认后才保存。
-失败时保留确认页、草稿与目标供重试。不提供批量清除。
+## 界面与交互
 
-保存、清除、默认代理、收藏和编辑状态变化等操作通知统一显示在面板底部的固定高度状态区，
-独立于列表和编辑器的滚动区域。有无消息都不移动其他内容，不盖住控件，不切换焦点；长消息
-可在状态区内滚动查看。短提示自动消失，错误保留至下一次操作或刷新。目录不可用等持续
-告警和表单校验仍在相关位置显示。
+界面由 `gui/dashboard.ts` 使用 `ui.*` 声明式节点和 `view.Memo` 渲染，状态变化通过
+`ctx.CreateSignal()` 触发重绘；输入框使用 `ctx.CreateEditor()`，文本与编辑状态由宿主保存。布局沿用
+TUI 的数据与语义：同一标签内左侧常驻 Agent 列表，右侧在原位切换 Agent 详情、模型配置与批量流程，
+不再整页替换。列表行依次为 Agent 名称、模型名与思考强度、Provider；模型名过长时省略，思考强度保持可见。
+默认代理设置与 Agent 搜索固定在列表上方；配置区顶部、候选卡片、搜索与 Provider 筛选固定，模型列表占满
+剩余空间并滚动。面板宽度小于 620 点改为上下排列；可用高度小于 640 点时允许整体滚动并限制模型/目标
+列表高度，保证按钮可达；正常尺寸不存在外层滚动。
 
-桌面渲染分别在 `gui/dashboard.tsx`（外壳、列表、详情、离开确认）、
-`gui/model-picker.tsx`（模型配置）与 `gui/draft.ts`（草稿、筛选与离开判定），
-不依赖 OpenTUI 组件。
+- 默认代理开关：复用 Server `getTeamPolicy`/`setDefaultAgent`，不改配置文件或已有会话。宿主缺少
+  Agent 注册能力或当前目录没有可用 Orchestrator 时展示「开关不可用」，不修改默认代理；宿主不能重载
+  Agent 定义时保留 Server 返回的「已保存、重启后生效」提示。
+- Agent 详情：完整 System Prompt 来自当前服务端生效的 `AgentInfo.system`，缺失时明示，不从插件提示词
+  文件补造；权限摘要默认展开，也可折叠，并注明是规则摘要而非权限沙箱。
+- 模型配置使用显式 Desktop 草稿（`gui/draft.ts`）：草稿按 Agent ID 绑定，基于完整有效模型目录解析，
+  搜索与 Provider 筛选只改变可见列表，不覆盖候选或 Variant。主代理只读；不可用 Agent 只能清除旧覆盖；
+  模型目录失败时不能保存新模型但可清除；失效模型与已移除 Variant 都明确提示，不静默改写。
+- 收藏是乐观更新：点击立即切换星标并在后台保存，失败回滚并提示；当前列表不因收藏重排，清空搜索、
+  切换筛选或重新进入编辑器时才按最新收藏刷新。搜索行右侧的刷新按钮可按最新收藏重建分组，有未刷新的
+  收藏时图标高亮。
+- 清除团队覆盖使用独立确认，不与未保存草稿合并或丢弃草稿；失败不关闭确认区。存在未保存改动时切换
+  Agent、返回或取消会显示面板内离开确认（「继续编辑」「放弃更改」「保存并离开」，Esc/遮罩继续编辑）；
+  「保存并离开」只在服务端确认成功后切换。
+- 批量修改模型复用单代理模型列表、搜索、Provider 筛选、思考强度与收藏；默认不预选，可搜索/全选当前
+  列表，筛选不丢选择；确认页按子代理对照「当前模型 ↓ 新模型」，失败保留确认页、草稿与目标供重试。
+- 操作通知固定在面板底部状态区，有无消息高度不变；短提示自动消失，错误保留至下一次操作或刷新。
+- 面板根节点处理 Esc：优先关闭离开确认，其次取消清除确认，再次按确认 → 目标 → 模型逐级退出批量流程。
+  搜索框内的 Esc 清空搜索词。
 
 ## 会话与数据
 
-- `gui/window.tsx` 从原生面板的会话读取 `location`；本机用 `ctx.client`，
-  远程会话用公开的 `session.server.client`。目录、Provider 与团队 RPC 都访问会话所属服务端，
-  不用本机策略替代远端策略。SDK 的目录与 RPC 查询只按 `directory` 定向，不按额外的 workspace ID
-  区分同一路径。断线或服务端不兼容时不显示旧数据；重新连接后重新读取。
-- `gui/data.ts` 通过官方客户端读取当前目录的 Agent、模型和 Provider，读不到 Agent 时停止；
-  模型目录失败时仍可看详情和清除旧覆盖，不能保存新的模型。Provider 目录失败时提示并展示 Provider ID。
-- `view/team-data.ts` 与 `view/model.ts` 统一两端的 Agent 分组、来源、模型/Variant 选择及 Prompt、
-  权限摘要。Prompt 只取生效的 `AgentInfo.system`，缺失时明示，不从插件提示词文件补造。
-  没有独立模型的主代理显示原生会话选择，不把其他会话或主代理的模型标成该 Agent 的实际模型。
-- `view/team-policy.ts` 共用 RPC 回执与错误处理。以 `getTeamPolicy` 读取唯一策略，以
-  `setAgentModel` 保存模型或清除（`model: null`），以 `setAgentModels` 批量应用同一模型，
-  以 `setModelFavorite` 切换收藏，新值由 Server
-  复核。未确认的回执不显示成功。
-  存储、执行、冲突与旧版迁移契约见[策略](./team-policy.md)。Desktop 在连接同一服务端时与 TUI
-  共用策略，不广播本地 UI 状态；重新打开 Team 标签或手动刷新可读到写入结果。
-- 切换会话、目录、连接或客户端变化时重新绑定数据。读取通过 `createLatest` 隔离刷新前后的请求。
-  关闭 Team 标签或数据作用域会取消等待并拒绝应用旧回执。
-  已经抵达 Server 的写入不保证可以撤回，重新打开时以服务端策略为准。
-- 收藏也走团队策略：`getTeamPolicy` 带回 `favorites`，`setModelFavorite` 保存或取消基础模型引用。
-  Desktop 不保留本地收藏副本，TUI 与 Desktop 连接同一服务端时看到同一份收藏；仍不读写
-  OpenCode 自带的模型收藏。
+Rune 窗口半部没有 `@opencode/client` 的 `MountedSession`/`ctx.client`，改为使用宿主服务：
 
-默认主代理复用 Server `getTeamPolicy`/`setDefaultAgent`，不改配置文件或已有会话。开关表示已保存
-的偏好，用户配置的 `default_agent` 和会话显式选择仍优先。Desktop 2.4.3 的新会话编辑器在
-开启「显示 Agent」时使用宿主 Agent 目录的默认顺序；关闭它的编辑器会按宿主自身逻辑选择
-Build，GUI SDK 没有公开接口改写这个选择，插件不修改桌面设置。宿主缺少 Agent 注册能力或当前
-目录没有可用的 Orchestrator 时，Desktop 展示限制而非允许开启。宿主不能重载定义时，保留 Server
-返回的「已保存、重启后生效」提示；其他已运行 location 同步的时机见[策略](./team-policy.md)。
+- `Sessions.Get(sessionId, server?)` 提供会话的 `directory` 与 `serverId`；`RoutedChanged`/`Changed`
+  跟踪会话、目录或服务端变化，变化时销毁旧控制器并重新绑定。两个信号的运行时载荷只是会话摘要，
+  消息/工具更新时也会触发且不含 `serverId`（类型声明虽写作 `Session`）；服务端身份必须以
+  `Sessions.Get` 为准，否则每次消息或工具结束都会被误判为切换服务端而重建面板。子代理页面沿用根
+  会话的侧栏标签，但宿主仍把路由中的子代理会话传给面板；同一服务端与目录下的会话切换复用现有控制器
+  （只更新 `sessionId`），不重新读取或重建界面，避免进入/退出子代理界面时闪烁。面板 `onFocus`
+  在首次打开或重新打开时建立控制器并读取数据；`onClose` 释放控制器。
+- 读取团队策略与写入都通过 `Server.RpcAsync("opencode-team", method, input, scope)`，`scope` 为
+  `{ server, directory }`（只传非空字段）。RPC 返回体的 `{ output }` 是策略摘要；方法不存在等错误
+  明确提示「团队 RPC 未注册，请确认当前服务端已加载 opencode-team Server 插件」。请求的 `input` 直接
+  作为方法入参，不再包一层 `{ input }`。
+- 目录数据通过 `Server.RequestAsync("GET", "/api/agent" | "/api/model" | "/api/provider", undefined, scope)`
+  读取 `{ data }` 信封；只保留聊天模型（未声明 `type` 按 `chat` 处理），并兼容模型条目的
+  `modelID` 字段回退。Agent 列表读取失败时阻止面板并报错；模型目录失败时仍可查看详情和清除旧覆盖，
+  Provider 目录失败时显示 Provider ID。
+- 读取按 `attempt` 代数隔离：切换会话/目录/服务器、刷新、断线或关闭后，过期响应不会覆盖新状态。
+  `Server.Connected` 断开时清空旧数据并给出重连提示，恢复连接后重新读取。
 
-## 构建与加载
+`gui/policy.ts` 与 `gui/data.ts` 负责上述 RPC/HTTP 适配；`gui/model.ts`、`gui/draft.ts`、`gui/batch.ts`
+保存与 TUI 一致的 Agent 分组、来源、模型/Variant 选择、权限摘要与离开判定（位于 GUI 目录内，满足宿主
+只能加载插件目录内模块的限制）。保存、清除、默认代理、收藏和批量写入仍由 Server 复核，未确认的回执
+不显示成功；Desktop 与 TUI 连接同一服务端时共用策略和收藏，不保留本地副本，也不读写 OpenCode 自带
+模型收藏。
 
-按 [OpenCode 官方 GUI 文档](https://opencode.ai/docs/build/plugins/gui)，使用
-`@opencode/plugin/gui/vite` 的 `gui()` 预设编译 Solid DOM 为单文件 CommonJS。宿主提供 GUI SDK、
-Solid 与 Effect 等共享模块，由预设设为 external；不安装第二套运行时。开发时按 `@opencode/plugin`
-2.5.1 的类型与构建接口验证；GUI SDK 为实验性，较旧宿主的加载与 API 兼容性不保证。
+## 打包、类型与加载
 
-npm `./gui-experimental` 解析到 `dist/gui-experimental.cjs`；本地目录按 SDK 回退规则读取插件
-目录根的 `gui-experimental.cjs`。两份文件由同一次构建生成，发布只随包收录 `dist/` 下的 GUI。
-本地路径与命令见[贡献指南](../CONTRIBUTING.md#本地调试)。
+- `package.json` 的 `exports["./gui-experimental"]` 直接指向 `./plugin/opencode-team/gui/plugin.toml`；
+  `files` 收录 `plugin/opencode-team/gui`。npm 插件由宿主 `GET /api/plugin` 与 `GET /api/plugin/gui`
+  发现清单目录，再按契约加载源码；不再发布 `dist/gui-experimental.cjs`，也不存在旧 Electron bundle
+  与两种宿主并存模式。
+- 本地目录调试仍指向 `<仓库>/plugin/opencode-team`。该目录的 `package.json` 用 exports 把 `.`/`./server`
+  指向 `index.ts`、`./tui` 指向 `tui.ts`、`./rpc` 指向 `rpc.ts`、`./gui-experimental` 指向
+  `./gui/plugin.toml`，因此本地加载 Server/TUI 源码，同时把 GUI 清单解析到 `gui/` 目录。
+- GUI 目录的 `tsconfig.json` 继承 `@opencode/plugin/gui-experimental/tsconfig.json`（contract 类型的
+  全局声明与 `@opencode/plugin`、`@opencode/ui` 路径）；根目录 `tsconfig.json` 排除该目录。类型检查为
+  `npm run typecheck`（根检查 + GUI 检查）。
+- `npm run check:gui`（`scripts/check-gui-plugin.mjs`）校验导出目标、`plugin.toml` 字段/版本/能力、
+  入口文件、文件扩展名与大小限制，以及本地目录 package.json 的 GUI 导出；`npm run bundle:check` 与
+  `prepack` 都会执行它。没有单独的 GUI 构建步骤。
 
-Desktop 只从自身后台服务端已加载的插件发现 GUI。若该服务端插件加载失败导致 GUI 本身未载入，
-请在宿主「设置 → 扩展 → 插件」检查状态；若 GUI 已加载但会话服务端缺少 RPC，面板会明确报错。
+## 信任与人工验收
 
-## 人工验收
+作为第三方包插件，OpenCode Desktop 首次运行前会按清单文件 SHA-256 询问是否启用并列出 `server-rpc`
+能力；信任记录随文件内容变化失效。若插件未加载，请在宿主「设置 → 扩展 → 插件」检查状态或使用
+`opencode-desktop --plugin-index`；若 GUI 已加载但会话服务端缺少 RPC，面板会明确报错。
 
-在 Desktop 中从标题行图标和右侧「+」打开同一个 Team，确认与其他标签切换、重复打开、
-关闭后重开及原生宽度拖动。
-切换深／浅配色并拖动面板宽度，核对两种页面布局、文本换行和滚动。在切换会话、关闭重开标签及
-断线重连时，确认未残留上一次的详情与回执。验证模型搜索、收藏、Variant 保存与确认清除，
-再通过 TUI 核对覆盖。批量配置时，检查收藏筛选与原编辑器一致、跨搜索保留勾选、
-返回不保存且确认后只更新目标代理。开关默认代理后创建新会话，验证用户 `default_agent` 优先、已有会话不变。
-连续执行保存、清除、切换默认代理与收藏，确认消息出现和消失时搜索框、滚动位置和按钮不移动，
-操作失败后仍能直接重试。
-重点检查 340 / 560 / 740 / 1100 px 附近宽度与可用高度：正常高度下切换候选模型时模型列表起点
-不动，极矮时所有按钮可达；有草稿时切换 Agent / 返回 / 取消会打开三种操作的确认对话框，
-「保存并离开」只有成功回执后才切换。自动检查不启动真实客户端。
+在最新版 OpenCode Desktop 中人工验收：从标题行图标和右侧「+」打开同一个 Team，确认与其他标签切换、
+重复打开、关闭后重开及原生宽度拖动。切换深／浅配色并拖动面板宽度，核对窄于 620 点后的上下布局、
+文本换行与滚动。在跨目录/服务端切换会话、关闭重开标签及断线重连时，确认未残留上一次的详情与回执；同一服务端与目录
+的父子会话切换复用现有状态且不闪烁。验证模型搜索、
+收藏、Variant 保存与确认清除，再通过 TUI 核对覆盖。批量配置时，检查收藏筛选与原编辑器一致、跨搜索
+保留勾选、返回不保存且确认后只更新目标代理。开关默认代理后创建新会话，验证用户 `default_agent` 优先、
+已有会话不变。连续执行保存、清除、切换默认代理与收藏，确认消息出现和消失时搜索框、滚动位置和按钮
+不移动，操作失败后仍能直接重试。重点检查 340 / 560 / 740 / 1100 px 附近宽度与可用高度：正常高度下
+切换候选模型时模型列表起点不动，极矮时按钮可达；有草稿时切换 Agent、返回或取消会打开离开确认，
+「保存并离开」只有成功回执后才切换。自动检查不启动真实客户端。真实桌面交互与视觉状态由用户验收。

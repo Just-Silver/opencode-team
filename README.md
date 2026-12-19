@@ -9,7 +9,7 @@
 
 - **零配置团队**：安装即获得 Orchestrator 主代理与 QA、Reviewer 子代理，复用内置 `general`、`explore`。
 - **按 Agent 覆盖模型**：只影响指定的子代理，其余 Agent 继续使用 OpenCode 原生选择。
-- **可视化管理**：TUI `/team` 与 OpenCode Desktop 原生 Team 面板都能查看角色、模型来源与完整
+- **可视化管理**：TUI `/team` 与 OpenCode Desktop (Rune) 原生 Team 面板都能查看角色、模型来源与完整
   System Prompt，并配置模型与变体。
 - **随时可逆**：清除团队覆盖后回到 Agent 配置或 OpenCode 原生选择。
 - **失败可见**：模型不可用或读取失败都明确报错，不静默回退。
@@ -24,12 +24,13 @@ opencode plugin add @justsilver/opencode-team
 
 也可以从本地源码目录加载：在 `plugins` 里写插件目录的绝对路径，例如
 `{ "package": "<仓库>/plugin/opencode-team" }`；两种方式同一个插件 ID，不要同时启用。
-本地 Desktop 入口需先构建，见[本地调试](CONTRIBUTING.md#本地调试)。
+本地目录直接加载 Server、TUI 与 Desktop GUI 源码；Desktop 的 Rune GUI 无需构建，见[本地调试](CONTRIBUTING.md#本地调试)。
 
 ## 快速开始
 
-**Desktop**：在支持实验性 GUI 插件的 OpenCode Desktop 中，打开一个项目会话，
-点击会话标题行的团队图标（悬停显示「团队管理」），或从右侧 **「+」→「Team」** 打开同一个面板。
+**Desktop**：在支持 Rune GUI 插件契约（1.22）的 OpenCode Desktop 中，首次加载第三方插件时按提示启用
+（会列出 `server-rpc` 能力）；之后打开项目会话，点击会话标题行的团队图标（悬停显示「团队管理」），
+或从右侧 **「+」→「Team」** 打开同一个面板。
 Team 与其他面板并列，可拖动宿主分隔线调整宽度，
 也可从标签栏关闭后再次打开。Desktop 不提供插件命令或快捷键入口。
 选择子代理，在「模型配置」区域搜索 Provider 或模型，选取模型和 Variant，再保存。
@@ -106,7 +107,7 @@ Orchestrator 不会自动成为默认主代理；用 OpenCode 的 Agent 切换�
 | 现象 | 处理 |
 |---|---|
 | 找不到 `/team` | 确认插件已加载，且安装后完全重启过 OpenCode |
-| Desktop 的「+」里找不到 Team | 打开项目会话并展开右侧区域，在「设置 → 扩展 → 插件」检查加载状态；本地目录先运行 `npm run dev:prepare` |
+| Desktop 的「+」里找不到 Team | 打开项目会话并展开右侧区域，在「设置 → 扩展 → 插件」检查加载状态与信任授权；本地目录先运行 `npm run dev:prepare`，并完全重启客户端 |
 | 提示旧插件冲突 | 先按迁移步骤打开团队面板完成导入，再移除旧包并重启 |
 | 提示团队 Agent 注册失败 | 按面板中的具体错误排查；旧宿主可升级 OpenCode |
 | 提示功能不可用 | 当前宿主缺少工具钩子，或钩子注册失败；不会假装保存成功 |

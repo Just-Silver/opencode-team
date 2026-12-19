@@ -85,7 +85,7 @@ function compile(relative) {
   for (const dependency of dependencies) compile(dependency)
 }
 
-// 只清理上次编译留下的 .js，保留 dist 中独立的 GUI .cjs 产物；空的 TUI 子目录一并删除。
+// 只清理上次编译留下的 .js，保留 dist 中其他产物；空的子目录一并删除。
 function removeCompiledJs(directory) {
   if (!existsSync(directory)) return
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
