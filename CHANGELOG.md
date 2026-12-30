@@ -5,6 +5,14 @@
 格式遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.0] - 2026-12-30
+
+### Added
+
+- Orchestrator 会将相关补充并入当前任务，将独立新需求加入待办。普通提问不打断开发，明确切换任务时保存恢复位置。
+- 在可写项目中，Orchestrator 按需维护 `docs/development.md` 和 `docs/decisions.md`，方便跨会话恢复进度、集中处理待决事项。局部受阻时继续其他可做的工作，完全受阻时等待用户决定。
+- 进度与决策文件保留摘要，按需引用和读取详情，已完成任务和已落实决策的详细历史归档至 `docs/archive/`。
+
 ## [0.3.0] - 2026-12-19
 
 ### Changed

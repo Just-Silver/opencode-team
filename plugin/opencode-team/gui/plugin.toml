@@ -1,7 +1,7 @@
 #:schema ../../../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "opencode-team"
 name = "OpenCode Team"
-version = "0.3.0"
+version = "0.4.0"
 contract = "1.22"
 description = "Orchestrator、QA、Reviewer 团队面板，按 Agent 配置子代理模型、思考强度与默认代理"
 entry = "init.ts"
